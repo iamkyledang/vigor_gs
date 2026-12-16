@@ -1,113 +1,343 @@
-"""
-Reader for the aligned VIGOR-GS scene layout.
-
-    <scene>/colmap/images/<name>         original images I_t, undistorted onto the COLMAP PINHOLE cameras
-    <scene>/colmap/sparse/0/             COLMAP model: intrinsics, poses and the SfM points that initialize G_I
-    <scene>/colmap/frames.json           per frame: normalized time t in [0, 1], split, source_clip (the sequence)
-    <scene>/colmap/split.json            optional {'train': [names], 'test': [names]}, used when a frame has no split
-    <scene>/colmap/masks/<stem>.png      glass masks M_t, aligned with colmap/images
-    <scene>/colmap/<clean_images>/       clean targets I_t^clean, aligned: <split>/images/<stem>.* or <stem>.*
-    <scene>/colmap/source_warp.json      optional distortion model of the source images (undistort_sources.py)
-
-Masks and clean images are made in the coordinates of the distorted source images. `undistort_sources.py` warps
-them onto the COLMAP grid once per scene, so this reader never warps anything. Undistorting a wide-angle source
-leaves pixels that no source pixel maps to (black borders of the COLMAP images). When `source_warp.json` exists,
-those pixels are marked invalid and excluded from every loss and metric.
-
-The reader only resolves paths and calibration; `scene/cameras.py` decodes the pixels at the training resolution.
-"""
+#
+# Copyright (C) 2023, Inria
+# GRAPHDECO research group, https://team.inria.fr/graphdeco
+# All rights reserved.
+#
+# This software is free for non-commercial, research and evaluation use
+# under the terms of the LICENSE.md file.
+#
+# For inquiries contact  george.drettakis@inria.fr
+#
 
 import json
 import os
-from dataclasses import dataclass
-from typing import Optional
+import sys
+from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
+from PIL import Image
+from plyfile import PlyData, PlyElement
 
-from scene.colmap_loader import qvec2rotmat, read_extrinsics_binary, read_extrinsics_text, read_intrinsics_binary, read_intrinsics_text, read_points3D_binary, read_points3D_text
-from utils.graphics_utils import BasicPointCloud
+from scene.colmap_loader import (
+    qvec2rotmat,
+    read_extrinsics_binary,
+    read_extrinsics_text,
+    read_intrinsics_binary,
+    read_intrinsics_text,
+    read_points3D_binary,
+    read_points3D_text,
+)
+from scene.gaussian_model import BasicPointCloud
+from utils.graphics_utils import focal2fov, fov2focal, getWorld2View2
+from utils.memory_utils import LazyImage
+from utils.sh_utils import SH2RGB
 
-IMAGE_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.JPG', '.JPEG', '.PNG')
 
-
-@dataclass
-class CameraInfo:
-    uid: int  # COLMAP image id
-    sensor_id: int  # COLMAP camera id
-    image_name: str  # file stem
-    split: str
-    time: float  # normalized timestamp in [0, 1]
-    sequence: str  # source clip; motion loss pairs neighbors only within one sequence and sensor
-    R: np.ndarray  # camera-to-world rotation (3DGS convention: transposed COLMAP rotation)
-    T: np.ndarray  # world-to-camera translation
-    width: int  # full-resolution size and intrinsics; cameras.py scales them to the training resolution
-    height: int
-    fx: float
-    fy: float
-    cx: float  # principal point, COLMAP convention (pixel centers at +0.5)
-    cy: float
+class CameraInfo(NamedTuple):
+    uid: int
+    R: np.array
+    T: np.array
+    FovY: np.array
+    FovX: np.array
+    image: np.array
+    transparent_mask: np.array
     image_path: str
-    mask_path: Optional[str]
-    clean_path: Optional[str]
-    valid: Optional[np.ndarray]  # (H, W) bool at full resolution, None when every pixel is valid
+    image_name: str
+    width: int
+    height: int
+    time: float = 0.0  # normalized timestamp in [0, 1]
+    clean_image: object = None  # reflection-removed target (PIL image), or None
 
 
-@dataclass
-class SceneInfo:
+class SceneInfo(NamedTuple):
+    point_cloud: BasicPointCloud
     train_cameras: list
     test_cameras: list
-    point_cloud: BasicPointCloud
-    center: np.ndarray  # mean training camera center
-    extent: float  # 1.1 x the largest distance of a training camera from the center (3DGS getNerfppNorm)
+    nerf_normalization: dict
+    ply_path: str
 
 
-def read_colmap_model(sparse_dir):
-    if os.path.exists(os.path.join(sparse_dir, 'cameras.bin')):
-        return read_intrinsics_binary(os.path.join(sparse_dir, 'cameras.bin')), read_extrinsics_binary(os.path.join(sparse_dir, 'images.bin'))
-    return read_intrinsics_text(os.path.join(sparse_dir, 'cameras.txt')), read_extrinsics_text(os.path.join(sparse_dir, 'images.txt'))
+def getNerfppNorm(cam_info):
+    def get_center_and_diag(cam_centers):
+        cam_centers = np.hstack(cam_centers)
+        avg_cam_center = np.mean(cam_centers, axis=1, keepdims=True)
+        center = avg_cam_center
+        dist = np.linalg.norm(cam_centers - center, axis=0, keepdims=True)
+        diagonal = np.max(dist)
+        return center.flatten(), diagonal
+
+    cam_centers = []
+
+    for cam in cam_info:
+        W2C = getWorld2View2(cam.R, cam.T)
+        C2W = np.linalg.inv(W2C)
+        cam_centers.append(C2W[:3, 3:4])
+
+    center, diagonal = get_center_and_diag(cam_centers)
+    radius = diagonal * 1.1
+
+    translate = -center
+
+    return {'translate': translate, 'radius': radius}
 
 
-def read_colmap_points(sparse_dir):
-    if os.path.exists(os.path.join(sparse_dir, 'points3D.bin')):
-        xyz, rgb, _ = read_points3D_binary(os.path.join(sparse_dir, 'points3D.bin'))
+def readColmapCameras(cam_extrinsics, cam_intrinsics, images_folder):
+    scene_root = os.path.dirname(images_folder)
+    cam_infos = []
+    for idx, key in enumerate(cam_extrinsics):
+        sys.stdout.write('\r')
+        # the exact output you're looking for:
+        sys.stdout.write('Reading camera {}/{}'.format(idx + 1, len(cam_extrinsics)))
+        sys.stdout.flush()
+
+        extr = cam_extrinsics[key]
+        intr = cam_intrinsics[extr.camera_id]
+        height = intr.height
+        width = intr.width
+
+        uid = intr.id
+        R = np.transpose(qvec2rotmat(extr.qvec))
+        T = np.array(extr.tvec)
+
+        if intr.model == 'SIMPLE_PINHOLE':
+            focal_length_x = intr.params[0]
+            FovY = focal2fov(focal_length_x, height)
+            FovX = focal2fov(focal_length_x, width)
+        elif intr.model == 'PINHOLE':
+            focal_length_x = intr.params[0]
+            focal_length_y = intr.params[1]
+            FovY = focal2fov(focal_length_y, height)
+            FovX = focal2fov(focal_length_x, width)
+        else:
+            assert False, 'Colmap camera model not handled: only undistorted datasets (PINHOLE or SIMPLE_PINHOLE cameras) supported!'
+
+        image_path = os.path.join(images_folder, os.path.basename(extr.name))
+        image_name = os.path.basename(image_path).split('.')[0]
+
+        image = Image.open(image_path)
+        transparent_mask_path = os.path.join(scene_root, 'transparent_masks', os.path.splitext(os.path.basename(extr.name))[0] + '.png')
+        transparent_mask = Image.open(transparent_mask_path)
+
+        cam_info = CameraInfo(uid=uid, R=R, T=T, FovY=FovY, FovX=FovX, image=image, transparent_mask=transparent_mask, image_path=image_path, image_name=image_name, width=width, height=height)
+        cam_infos.append(cam_info)
+
+    sys.stdout.write('\n')
+    return cam_infos
+
+
+def fetchPly(path):
+    plydata = PlyData.read(path)
+    vertices = plydata['vertex']
+    positions = np.vstack([vertices['x'], vertices['y'], vertices['z']]).T
+    colors = np.vstack([vertices['red'], vertices['green'], vertices['blue']]).T / 255.0
+    normals = np.vstack([vertices['nx'], vertices['ny'], vertices['nz']]).T
+    return BasicPointCloud(points=positions, colors=colors, normals=normals)
+
+
+# def fetchPly(path):
+#     plydata = PlyData.read(path)
+#     vertices = plydata['vertex']
+#     positions = np.vstack([vertices['x'], vertices['y'], vertices['z']]).T
+#     return BasicPointCloud(points=positions,)
+
+
+def storePly(path, xyz, rgb):
+    # Define the dtype for the structured array
+    dtype = [('x', 'f4'), ('y', 'f4'), ('z', 'f4'), ('nx', 'f4'), ('ny', 'f4'), ('nz', 'f4'), ('red', 'u1'), ('green', 'u1'), ('blue', 'u1')]
+
+    normals = np.zeros_like(xyz)
+
+    elements = np.empty(xyz.shape[0], dtype=dtype)
+    attributes = np.concatenate((xyz, normals, rgb), axis=1)
+    elements[:] = list(map(tuple, attributes))
+
+    # Create the PlyData object and write to file
+    vertex_element = PlyElement.describe(elements, 'vertex')
+    ply_data = PlyData([vertex_element])
+    ply_data.write(path)
+
+
+def readColmapSceneInfo(path, images, eval, llffhold=8):
+
+    # llffhold = 2
+
+    try:
+        cameras_extrinsic_file = os.path.join(path, 'sparse/0', 'images.bin')
+        cameras_intrinsic_file = os.path.join(path, 'sparse/0', 'cameras.bin')
+        cam_extrinsics = read_extrinsics_binary(cameras_extrinsic_file)
+        cam_intrinsics = read_intrinsics_binary(cameras_intrinsic_file)
+    except:
+        cameras_extrinsic_file = os.path.join(path, 'sparse/0', 'images.txt')
+        cameras_intrinsic_file = os.path.join(path, 'sparse/0', 'cameras.txt')
+        cam_extrinsics = read_extrinsics_text(cameras_extrinsic_file)
+        cam_intrinsics = read_intrinsics_text(cameras_intrinsic_file)
+
+    reading_dir = 'images' if images == None else images
+    cam_infos_unsorted = readColmapCameras(cam_extrinsics=cam_extrinsics, cam_intrinsics=cam_intrinsics, images_folder=os.path.join(path, reading_dir))
+    cam_infos = sorted(cam_infos_unsorted.copy(), key=lambda x: x.image_name)
+
+    if eval:
+        train_cam_infos = [c for idx, c in enumerate(cam_infos) if idx % llffhold != 0]
+        test_cam_infos = [c for idx, c in enumerate(cam_infos) if idx % llffhold == 0]
     else:
-        xyz, rgb, _ = read_points3D_text(os.path.join(sparse_dir, 'points3D.txt'))
-    finite = np.isfinite(xyz).all(-1)
-    return xyz[finite], rgb[finite]
+        train_cam_infos = cam_infos
+        test_cam_infos = []
+
+    nerf_normalization = getNerfppNorm(train_cam_infos)
+
+    ply_path = os.path.join(path, 'sparse/0/points3D.ply')
+    bin_path = os.path.join(path, 'sparse/0/points3D.bin')
+    txt_path = os.path.join(path, 'sparse/0/points3D.txt')
+    if not os.path.exists(ply_path):
+        print('Converting point3d.bin to .ply, will happen only the first time you open the scene.')
+        try:
+            xyz, rgb, _ = read_points3D_binary(bin_path)
+        except:
+            xyz, rgb, _ = read_points3D_text(txt_path)
+        storePly(ply_path, xyz, rgb)
+    try:
+        pcd = fetchPly(ply_path)
+    except:
+        pcd = None
+
+    scene_info = SceneInfo(point_cloud=pcd, train_cameras=train_cam_infos, test_cameras=test_cam_infos, nerf_normalization=nerf_normalization, ply_path=ply_path)
+    return scene_info
 
 
-def pinhole_intrinsics(intr):
-    """(fx, fy, cx, cy) of an undistorted COLMAP camera; distorted models are refused."""
-    if intr.model == 'SIMPLE_PINHOLE':
-        f, cx, cy = intr.params[:3]
-        return float(f), float(f), float(cx), float(cy)
-    if intr.model == 'PINHOLE':
-        fx, fy, cx, cy = intr.params[:4]
-        return float(fx), float(fy), float(cx), float(cy)
-    raise ValueError(f'COLMAP camera {intr.id} is {intr.model}; VIGOR-GS needs undistorted PINHOLE cameras (see undistort_sources.py)')
+def readCamerasFromTransforms(path, transformsfile, white_background, extension='.png'):
+    cam_infos = []
+
+    with open(os.path.join(path, transformsfile)) as json_file:
+        contents = json.load(json_file)
+
+        if 'camera_angle_x' not in contents.keys():
+            fovx = None
+        else:
+            fovx = contents['camera_angle_x']
+
+        if 'GlossyReal' in contents.keys():
+            GlossyReal = True
+        else:
+            GlossyReal = False
+
+        frames = contents['frames']
+        for idx, frame in enumerate(frames):
+            cam_name = os.path.join(path, frame['file_path'] + extension)
+
+            # NeRF 'transform_matrix' is a camera-to-world transform
+            c2w = np.array(frame['transform_matrix'])
+            # change from OpenGL/Blender camera axes (Y up, Z back) to COLMAP (Y down, Z forward)
+            c2w[:3, 1:3] *= -1
+
+            # get the world-to-camera transform and set R, T
+            w2c = np.linalg.inv(c2w)
+            R = np.transpose(w2c[:3, :3])  # R is stored transposed due to 'glm' in CUDA code
+            T = w2c[:3, 3]
+
+            image_path = os.path.join(path, cam_name)
+            image_name = Path(cam_name).stem
+            image = Image.open(image_path)
+
+            mask_path = os.path.join(path, frame['file_path'] + '_alpha' + extension)
+            if os.path.exists(mask_path):
+                mask = Image.open(mask_path)
+                im_data = np.array(image.convert('RGB'))
+                a_data = np.array(mask.convert('RGB'))[..., 0:1]
+                arr = np.concatenate((im_data, a_data), axis=-1)
+                image = Image.fromarray(np.array(arr, dtype=np.byte), 'RGBA')
+
+            if fovx == None:
+                if GlossyReal:
+                    focal_length = frame['fl_x']
+                    FovY = focal2fov(focal_length, image.size[1])
+                    FovX = focal2fov(focal_length, image.size[0])
+                else:
+                    focal_length = contents['fl_x']
+                    FovY = focal2fov(focal_length, image.size[1])
+                    FovX = focal2fov(focal_length, image.size[0])
+            else:
+                fovy = focal2fov(fov2focal(fovx, image.size[0]), image.size[1])
+                FovY = fovx
+                FovX = fovy
+
+            cam_infos.append(
+                CameraInfo(
+                    uid=idx,
+                    R=R,
+                    T=T,
+                    FovY=FovY,
+                    FovX=FovX,
+                    image=image,
+                    image_path=image_path,
+                    image_name=image_name,
+                    width=image.size[0],
+                    height=image.size[1],
+                )
+            )
+
+    return cam_infos
+
+
+def readNerfSyntheticInfo(path, white_background, eval, extension='.png'):
+    print('Reading Training Transforms')
+    train_cam_infos = readCamerasFromTransforms(path, 'transforms_train.json', white_background, extension)
+    print('Reading Test Transforms')
+    test_cam_infos = readCamerasFromTransforms(path, 'transforms_test.json', white_background, extension)
+
+    if not eval:
+        train_cam_infos.extend(test_cam_infos)
+        test_cam_infos = []
+
+    nerf_normalization = getNerfppNorm(train_cam_infos)
+
+    ply_path = os.path.join(path, 'points3d.ply')
+
+    # if not os.path.exists(ply_path):
+    # Since this data set has no colmap data, we start with random points
+    num_pts = 100_000
+    print(f'Generating random point cloud ({num_pts})...')
+
+    # We create random points inside the bounds of the synthetic Blender scenes
+    xyz = np.random.random((num_pts, 3)) * 2 - 1
+    shs = np.random.random((num_pts, 3)) / 255.0
+    pcd = BasicPointCloud(points=xyz, colors=SH2RGB(shs), normals=np.zeros((num_pts, 3)))
+
+    storePly(ply_path, xyz, SH2RGB(shs) * 255)
+
+    try:
+        pcd = fetchPly(ply_path)
+    except:
+        pcd = None
+
+    scene_info = SceneInfo(point_cloud=pcd, train_cameras=train_cam_infos, test_cameras=test_cam_infos, nerf_normalization=nerf_normalization, ply_path=ply_path)
+    return scene_info
+
+
+IMAGE_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.PNG', '.JPG', '.JPEG')
 
 
 def _find_by_stem(folder, stem):
-    for extension in IMAGE_EXTENSIONS:
-        path = os.path.join(folder, stem + extension)
-        if os.path.exists(path):
-            return path
+    for ext in IMAGE_EXTENSIONS:
+        candidate = os.path.join(folder, stem + ext)
+        if os.path.exists(candidate):
+            return candidate
     return None
 
 
-def find_clean_image(clean_dir, frame, split, stem):
+def _find_clean_image(clean_dir, frame, split_name, stem):
     """
-    Path of a frame's clean image under `clean_dir`, or None. Tried in order:
+    Path of a frame's reflection-removed image under `clean_dir`, or None. Tried in order:
 
         <clean_dir>/<dir of frame['source_image']>/<stem>.*   mirror of the source layout, e.g. train/images/<stem>.png
-        <clean_dir>/<split>/images/<stem>.*
+        <clean_dir>/<split>/images/<stem>.*                   the same layout when the frame has no source_image
         <clean_dir>/<stem>.*                                  a flat folder
     """
     folders = []
     if frame.get('source_image'):
         folders.append(os.path.join(clean_dir, os.path.dirname(frame['source_image'])))
-    if split:
-        folders.append(os.path.join(clean_dir, split, 'images'))
+    if split_name:
+        folders.append(os.path.join(clean_dir, split_name, 'images'))
     folders.append(clean_dir)
     for folder in folders:
         found = _find_by_stem(folder, stem)
@@ -116,113 +346,139 @@ def find_clean_image(clean_dir, frame, split, stem):
     return None
 
 
-def clean_image_dir(scene, clean_images):
-    """The clean folder: absolute, or relative to colmap/ (aligned copies) and else to the scene."""
-    if os.path.isabs(clean_images):
-        return clean_images
-    aligned = os.path.join(scene, 'colmap', clean_images)
-    return aligned if os.path.isdir(aligned) else os.path.join(scene, clean_images)
-
-
-def valid_regions(colmap_dir):
+def readVigorSceneInfo(path, eval, clean_images='clean_image', clean_fallback_original=False, ignore_clean_images=False):
     """
-    {camera id: (H, W) bool} of the COLMAP pixels that some source pixel maps to, from source_warp.json; {} when the
-    scene has no warp record (its COLMAP images are the source images, so every pixel is valid).
+    Reader for the VIGOR-GS scene layout:
+
+        <scene>/colmap/images/<name>        original images I_t (undistorted, match the COLMAP cameras)
+        <scene>/colmap/sparse/0/            COLMAP model (PINHOLE cameras)
+        <scene>/colmap/frames.json          per-frame metadata, including the normalized time in [0, 1]
+        <scene>/colmap/split.json           {'train': [names], 'test': [names]}
+        <scene>/colmap/masks/<stem>.png     glass masks M_t (or the frame's 'source_mask' path)
+        <scene>/<clean_images>/...          reflection-removed targets I_t^clean (see _find_clean_image), by default
+                                            <scene>/clean_image/<split>/images/<stem>.png, mirroring <scene>/<split>/images/;
+                                            <scene>/colmap/<clean_images>/ is used instead when it exists (written by
+                                            undistort_sources.py, aligned with the COLMAP images)
+
+    `clean_images` may be absolute or relative to the scene folder. A missing clean image is an error unless
+    `clean_fallback_original` is set, in which case the original image stands in for it. `ignore_clean_images`
+    skips the clean folder altogether (the single-field ablation that fits the original images).
+
+    Clean images and masks are made from the source images (<scene>/<split>/images/), which for VSGD and Wayve are
+    the distorted originals, not the undistorted COLMAP images. Where the sizes differ they are only resized to the
+    COLMAP image, so they are off by a few pixels near the borders; a warning reports how many frames this affects.
+    Run undistort_sources.py once per scene to write aligned copies under colmap/.
     """
-    path = os.path.join(colmap_dir, 'source_warp.json')
-    if not os.path.exists(path):
-        return {}
-    from utils.undistort_utils import MODELS, build_remap
-
-    with open(path) as f:
-        record = json.load(f)
-    regions = {}
-    for camera_id, camera in record['cameras'].items():
-        # Older records keep the model at the top level and one focal length 'f' for both axes.
-        model = camera.get('model', record.get('model')).lower()
-        named = dict(camera['params'])
-        if 'f' in named:
-            named.setdefault('fx', named['f'])
-            named.setdefault('fy', named['f'])
-        params = [named[name] for name in MODELS[model]]
-        map_x, map_y = build_remap(camera['undistorted'], params, model)
-        width, height = camera['source_size']
-        # cv2.remap samples pixel indices: index i covers [i - 0.5, i + 0.5].
-        regions[int(camera_id)] = (map_x >= -0.5) & (map_y >= -0.5) & (map_x <= width - 0.5) & (map_y <= height - 0.5)
-    return regions
-
-
-def readVigorSceneInfo(source_path, clean_images='clean_image', ignore_clean_images=False, init_points=0, seed=0):
-    """
-    Cameras of the train and test splits and the SfM point cloud.
-
-    Every training frame needs a glass mask and a clean image. `ignore_clean_images` (the no-separation ablation)
-    skips the clean folder: Phase I then fits the original images. Test frames without a clean image are allowed;
-    they are only scored against the original images. `init_points` > 0 subsamples the SfM points.
-    """
-    colmap_dir = os.path.join(source_path, 'colmap')
+    colmap_dir = os.path.join(path, 'colmap')
     sparse_dir = os.path.join(colmap_dir, 'sparse', '0')
-    intrinsics, extrinsics = read_colmap_model(sparse_dir)
+    images_dir = os.path.join(colmap_dir, 'images')
+    clean_dir = clean_images if os.path.isabs(clean_images) else os.path.join(path, clean_images)
+    # undistort_sources.py writes clean images aligned with the COLMAP images under colmap/; prefer those.
+    if not os.path.isabs(clean_images) and os.path.isdir(os.path.join(colmap_dir, clean_images)):
+        clean_dir = os.path.join(colmap_dir, clean_images)
+
     with open(os.path.join(colmap_dir, 'frames.json')) as f:
         frames = {frame['name']: frame for frame in json.load(f)['frames']}
-    split_of = {}
-    split_path = os.path.join(colmap_dir, 'split.json')
-    if os.path.exists(split_path):
-        with open(split_path) as f:
-            split_of = {name: split for split, names in json.load(f).items() for name in names}
-    clean_dir = clean_image_dir(source_path, clean_images)
-    regions = valid_regions(colmap_dir)
+    with open(os.path.join(colmap_dir, 'split.json')) as f:
+        split = json.load(f)
+    train_names, test_names = set(split['train']), set(split['test'])
 
-    cameras, skipped, missing = [], [], []
-    for extr in sorted(extrinsics.values(), key=lambda e: e.name):
+    cam_extrinsics = read_extrinsics_binary(os.path.join(sparse_dir, 'images.bin'))
+    cam_intrinsics = read_intrinsics_binary(os.path.join(sparse_dir, 'cameras.bin'))
+
+    cam_infos = []
+    missing_clean = []
+    mismatched_masks = 0
+    mismatched_clean = 0
+    for extr in cam_extrinsics.values():
         name = os.path.basename(extr.name)
-        frame = frames.get(name)
-        split = (frame or {}).get('split') or split_of.get(name)
-        if frame is None or split not in ('train', 'test'):
-            skipped.append(name)  # e.g. the other cameras of a rig, kept in the COLMAP model only for SfM
+        # The COLMAP model may hold images that are not part of this scene (e.g. the other cameras of a rig).
+        if name not in train_names and name not in test_names:
             continue
+        frame = frames[name]
         stem = os.path.splitext(name)[0]
-        intr = intrinsics[extr.camera_id]
-        fx, fy, cx, cy = pinhole_intrinsics(intr)
+
+        intr = cam_intrinsics[extr.camera_id]
+        if intr.model == 'SIMPLE_PINHOLE':
+            FovX = focal2fov(intr.params[0], intr.width)
+            FovY = focal2fov(intr.params[0], intr.height)
+        elif intr.model == 'PINHOLE':
+            FovX = focal2fov(intr.params[0], intr.width)
+            FovY = focal2fov(intr.params[1], intr.height)
+        else:
+            raise ValueError(f'Colmap camera model not handled: {intr.model} (only PINHOLE or SIMPLE_PINHOLE are supported)')
+
+        # LazyImage: only the path and size are kept, so a large scene holds neither decoded pixels nor open files.
+        image_path = os.path.join(images_dir, name)
+        image = LazyImage(image_path)
 
         mask_path = os.path.join(colmap_dir, 'masks', stem + '.png')
+        if not os.path.exists(mask_path) and frame.get('source_mask'):
+            mask_path = os.path.join(path, frame['source_mask'])
         if not os.path.exists(mask_path):
-            mask_path = None
-            if split == 'train':
-                raise FileNotFoundError(f'No glass mask for training frame {name} in {os.path.join(colmap_dir, "masks")} (run undistort_sources.py)')
-        clean_path = None if ignore_clean_images else find_clean_image(clean_dir, frame, split, stem)
-        if clean_path is None and split == 'train' and not ignore_clean_images:
-            missing.append(name)
+            raise FileNotFoundError(f'No glass mask for {name}: looked in {os.path.join(colmap_dir, "masks")} and at the frame\'s source_mask ({frame.get("source_mask")})')
+        transparent_mask = LazyImage(mask_path, convert='L')
+        if transparent_mask.size != image.size:
+            mismatched_masks += 1
 
-        valid = regions.get(extr.camera_id)
-        if valid is not None and valid.shape != (intr.height, intr.width):
-            raise ValueError(f'source_warp.json camera {extr.camera_id} is {valid.shape[::-1]}, the COLMAP camera is {intr.width}x{intr.height}')
-        cameras.append(CameraInfo(
-            uid=extr.id, sensor_id=extr.camera_id, image_name=stem, split=split, time=float(frame['time']),
-            sequence=str(frame.get('source_clip') or 'default'), R=np.transpose(qvec2rotmat(extr.qvec)), T=np.array(extr.tvec),
-            width=intr.width, height=intr.height, fx=fx, fy=fy, cx=cx, cy=cy,
-            image_path=os.path.join(colmap_dir, 'images', name), mask_path=mask_path, clean_path=clean_path, valid=valid))
-    if missing:
-        raise FileNotFoundError(f'{len(missing)} training frames have no clean image in {clean_dir}, e.g. {missing[0]}. '
-                                'Provide them (--clean_images) or train the no-separation ablation (--ignore_clean_images).')
-    if skipped:
-        print(f'[ INFO ] {len(skipped)} COLMAP images are not frames of this scene and are skipped, e.g. {skipped[0]}')
+        clean_image = None
+        split_name = frame.get('split') or ('train' if name in train_names else 'test')
+        clean_path = None if ignore_clean_images else _find_clean_image(clean_dir, frame, split_name, stem)
+        if clean_path is not None:
+            clean_image = LazyImage(clean_path)
+            if clean_image.size != image.size:
+                mismatched_clean += 1
+        elif not ignore_clean_images:
+            missing_clean.append(name)
 
-    train = [c for c in cameras if c.split == 'train']
-    test = [c for c in cameras if c.split == 'test']
-    if not train:
-        raise ValueError(f'No training cameras in {source_path}')
-    centers = np.stack([-c.R @ c.T for c in train])
-    center = centers.mean(0)
-    extent = max(float(np.linalg.norm(centers - center, axis=-1).max()) * 1.1, 1e-3)
+        cam_infos.append(
+            CameraInfo(
+                uid=extr.id,
+                R=np.transpose(qvec2rotmat(extr.qvec)),
+                T=np.array(extr.tvec),
+                FovY=FovY,
+                FovX=FovX,
+                image=image,
+                transparent_mask=transparent_mask,
+                image_path=image_path,
+                image_name=stem,
+                width=intr.width,
+                height=intr.height,
+                time=float(frame['time']),
+                clean_image=clean_image,
+            )
+        )
 
-    xyz, rgb = read_colmap_points(sparse_dir)
-    if len(xyz) < 4:
-        raise ValueError('Need at least four finite SfM points to initialize the interface field.')
-    if 0 < init_points < len(xyz):
-        keep = np.random.default_rng(seed).choice(len(xyz), init_points, replace=False)
-        xyz, rgb = xyz[keep], rgb[keep]
-    point_cloud = BasicPointCloud(points=xyz, colors=rgb / 255.0, normals=np.zeros_like(xyz))
-    print(f'[ INFO ] {source_path}: {len(train)} train / {len(test)} test frames, {len(xyz)} SfM points, '
-          f'{"clean images ignored" if ignore_clean_images else "clean images from " + clean_dir}')
-    return SceneInfo(train_cameras=train, test_cameras=test, point_cloud=point_cloud, center=center, extent=extent)
+    if missing_clean:
+        if not clean_fallback_original:
+            raise FileNotFoundError(
+                f'{len(missing_clean)} of {len(cam_infos)} frames have no clean (reflection-removed) image in {clean_dir}, e.g. {missing_clean[0]}. '
+                'Provide them (see --clean_images) or pass --clean_fallback_original to train on the original images instead.'
+            )
+        print(f'[ WARN ] No clean image for {len(missing_clean)} of {len(cam_infos)} frames in {clean_dir}; using the original images as clean targets.')
+    if mismatched_masks:
+        print(f'[ WARN ] {mismatched_masks} glass masks differ in size from their images and will be resized; check that they are aligned.')
+    if mismatched_clean:
+        print(f'[ WARN ] {mismatched_clean} clean images differ in size from their images and will be resized; they come from the distorted source images, so they are not exactly aligned.')
+
+    cam_infos = sorted(cam_infos, key=lambda c: c.image_name)
+    if eval:
+        train_cam_infos = [c for c in cam_infos if os.path.basename(c.image_path) in train_names]
+        test_cam_infos = [c for c in cam_infos if os.path.basename(c.image_path) in test_names]
+    else:
+        train_cam_infos = cam_infos
+        test_cam_infos = []
+
+    nerf_normalization = getNerfppNorm(train_cam_infos)
+
+    ply_path = os.path.join(sparse_dir, 'points3D.ply')
+    if not os.path.exists(ply_path):
+        print('Converting point3d.bin to .ply, will happen only the first time you open the scene.')
+        xyz, rgb, _ = read_points3D_binary(os.path.join(sparse_dir, 'points3D.bin'))
+        storePly(ply_path, xyz, rgb)
+    pcd = fetchPly(ply_path)
+
+    return SceneInfo(point_cloud=pcd, train_cameras=train_cam_infos, test_cameras=test_cam_infos, nerf_normalization=nerf_normalization, ply_path=ply_path)
+
+
+sceneLoadTypeCallbacks = {'Colmap': readColmapSceneInfo, 'Blender': readNerfSyntheticInfo, 'Vigor': readVigorSceneInfo}

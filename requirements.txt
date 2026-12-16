@@ -1,10 +1,18 @@
-# Python 3.10. Install the PyTorch CUDA build that matches your driver first (tested: torch 2.1.2+cu121, 2.0.1+cu118).
-numpy<2
-opencv-python<4.12
-plyfile
-scipy
-tqdm
+torch==2.0.1
+torchvision==0.15.2
+imageio
+imageio-ffmpeg
+kornia
 matplotlib
-pillow
-pytest
-# CUDA extensions from submodules/: pip install submodules/simple-knn; diff-surfel-anych is built in place (README).
+ninja
+numpy<2
+open3d
+opencv-python
+plyfile
+scikit-image
+scikit-learn
+scipy
+torchmetrics
+mediapy
+tqdm
+setuptools==81.0.0

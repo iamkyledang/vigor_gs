@@ -1,127 +1,142 @@
-"""
-A calibrated training or test view.
+#
+# Copyright (C) 2023, Inria
+# GRAPHDECO research group, https://team.inria.fr/graphdeco
+# All rights reserved.
+#
+# This software is free for non-commercial, research and evaluation use
+# under the terms of the LICENSE.md file.
+#
+# For inquiries contact  george.drettakis@inria.fr
+#
 
-Pixels are decoded once, at the training resolution, and kept as uint8 (images) or bool (masks) on `data_device`
-(host RAM by default), so a long sequence costs a quarter of the float32 memory and the GPU only holds the frame in
-use. The properties return CUDA tensors: images in **linear RGB**, where the framework fits and blends (Eq. 3, 6),
-except `original_srgb`, which is what renders and metrics are compared against after encoding.
-"""
-
-import math
-
-import cv2
 import numpy as np
 import torch
-from PIL import Image
+from torch import nn
 
 from utils.color_utils import srgb2linear
 from utils.graphics_utils import getProjectionMatrix, getWorld2View2
+from utils.memory_utils import DEFAULT_VRAM_FRACTION, get_placer
 
 
-def load_rgb(path, size):
-    """(H, W, 3) uint8 at `size` = (width, height); area filter when shrinking."""
-    with Image.open(path) as image:
-        array = np.asarray(image.convert('RGB'))
-    if (array.shape[1], array.shape[0]) != size:
-        array = cv2.resize(array, size, interpolation=cv2.INTER_AREA)
-    return array
+class Camera(nn.Module):
+    """
+    A training / test view. Its images and glass mask are stored where `data_device` says (utils/memory_utils.py):
+    on the GPU, in pinned host RAM, or either one depending on the VRAM budget ('auto'). Images given as uint8 are
+    kept as uint8 and converted when read. Reading original_image, clean_image, gt_transparent_mask or gt_alpha_mask
+    always returns a CUDA tensor: float images in [0, 1] (linear RGB when linear_rgb is set) and a bool mask.
+    """
+    def __init__(
+        self,
+        colmap_id,
+        R,
+        T,
+        FoVx,
+        FoVy,
+        image,
+        gt_alpha_mask,
+        gt_transparent_mask,
+        image_name,
+        uid,
+        trans=np.array([0.0, 0.0, 0.0]),
+        scale=1.0,
+        data_device='cuda',
+        time=0.0,
+        clean_image=None,
+        linear_rgb=False,
+        data_vram_fraction=DEFAULT_VRAM_FRACTION,
+    ):
+        super(Camera, self).__init__()
 
+        self.uid = uid
+        self.time = float(time)
+        self.colmap_id = colmap_id
+        self.R = R
+        self.T = T
+        self.FoVx = FoVx
+        self.FoVy = FoVy
+        self.image_name = image_name
 
-def load_mask(path, size):
-    """(H, W) bool at `size`; a pixel is glass when more than half of its area is."""
-    with Image.open(path) as image:
-        array = np.asarray(image.convert('L')).astype(np.float32) / 255.0
-    if (array.shape[1], array.shape[0]) != size:
-        array = cv2.resize(array, size, interpolation=cv2.INTER_AREA)
-    return array > 0.5
+        self.placer = get_placer(data_device, data_vram_fraction)
+        self.linear_rgb = bool(linear_rgb)
 
+        self.original_image = image if image.dtype == torch.uint8 else image.clamp(0.0, 1.0)
+        self.data_device = self._original.device  # where this view's data ended up
+        self.image_height, self.image_width = image.shape[1], image.shape[2]
 
-def resize_region(region, size):
-    """A full-resolution valid region at `size`; a pixel is valid only if all of its area is."""
-    if (region.shape[1], region.shape[0]) == size:
-        return region
-    return cv2.resize(region.astype(np.float32), size, interpolation=cv2.INTER_AREA) > 0.999
+        self.gt_transparent_mask = gt_transparent_mask
+        self.gt_alpha_mask = gt_alpha_mask
 
+        # Reflection-removed target for the interface phase. Without one, the original image stands in.
+        self.has_clean_image = clean_image is not None
+        self.clean_image = None if clean_image is None else (clean_image if clean_image.dtype == torch.uint8 else clean_image.clamp(0.0, 1.0))
 
-class Camera:
-    def __init__(self, info, resolution=1, data_device='cpu', znear=0.01, zfar=1000.0):
-        if resolution < 1:
-            raise ValueError(f'resolution is a downsampling factor >= 1, got {resolution}')
-        self.uid = info.uid
-        self.sensor_id = info.sensor_id
-        self.image_name = info.image_name
-        self.split = info.split
-        self.time = info.time
-        self.sequence = info.sequence
-        self.R, self.T = info.R, info.T
+        self.zfar = 100.0
+        self.znear = 0.01
 
-        self.image_width = max(1, round(info.width / resolution))
-        self.image_height = max(1, round(info.height / resolution))
-        sx, sy = self.image_width / info.width, self.image_height / info.height
-        self.fx, self.fy = info.fx * sx, info.fy * sy
-        self.cx, self.cy = info.cx * sx, info.cy * sy
-        self.FoVx = 2 * math.atan(self.image_width / (2 * self.fx))
-        self.FoVy = 2 * math.atan(self.image_height / (2 * self.fy))
-        self.znear, self.zfar = znear, zfar
+        self.trans = trans
+        self.scale = scale
 
-        size = (self.image_width, self.image_height)
-        self.data_device = torch.device(data_device)
-        self._original = self._store(load_rgb(info.image_path, size))
-        self._clean = self._store(load_rgb(info.clean_path, size)) if info.clean_path else None
-        mask = load_mask(info.mask_path, size) if info.mask_path else np.zeros(size[::-1], bool)
-        valid = resize_region(info.valid, size) if info.valid is not None else np.ones(size[::-1], bool)
-        self._mask = torch.from_numpy(mask)[None].to(self.data_device)
-        self._valid = torch.from_numpy(valid)[None].to(self.data_device)
-        self.has_glass_mask = info.mask_path is not None
-
-        self.world_view_transform = torch.tensor(getWorld2View2(self.R, self.T)).transpose(0, 1).cuda()
-        projection = getProjectionMatrix(self.znear, self.zfar, self.FoVx, self.FoVy)
-        # Off-center principal point: x_ndc = (fx x / z + cx - W / 2) / (W / 2).
-        projection[0, 2] = 2 * self.cx / self.image_width - 1
-        projection[1, 2] = 2 * self.cy / self.image_height - 1
-        self.projection_matrix = projection.transpose(0, 1).cuda()
-        self.full_proj_transform = self.world_view_transform @ self.projection_matrix
+        self.world_view_transform = torch.tensor(getWorld2View2(R, T, trans, scale)).transpose(0, 1).cuda()
+        self.projection_matrix = getProjectionMatrix(znear=self.znear, zfar=self.zfar, fovX=self.FoVx, fovY=self.FoVy).transpose(0, 1).cuda()
+        self.full_proj_transform = (self.world_view_transform.unsqueeze(0).bmm(self.projection_matrix.unsqueeze(0))).squeeze(0)
         self.camera_center = self.world_view_transform.inverse()[3, :3]
 
-    def _store(self, array):
-        return torch.from_numpy(np.ascontiguousarray(array)).permute(2, 0, 1).to(self.data_device)
+    # ---- per-view data: stored by the placer, read back as CUDA tensors
 
-    @staticmethod
-    def _decode(stored):
-        return stored.cuda(non_blocking=True).float().div_(255.0)
+    def _store(self, tensor):
+        return None if tensor is None else self.placer.place(tensor)
 
-    @property
-    def original_srgb(self):
-        return self._decode(self._original)
-
-    @property
-    def original_linear(self):
-        return srgb2linear(self.original_srgb)
+    def _image(self, stored):
+        image = stored.to('cuda', non_blocking=True)
+        if image.dtype == torch.uint8:
+            image = image.float() / 255.0
+            if self.linear_rgb:  # the colour channels only; an alpha channel stays as it is
+                image = torch.cat([srgb2linear(image[:3]), image[3:]], dim=0) if image.shape[0] > 3 else srgb2linear(image)
+        return image
 
     @property
-    def has_clean(self):
-        return self._clean is not None
+    def original_image(self):
+        return self._image(self._original)
+
+    @original_image.setter
+    def original_image(self, value):
+        self._original = self._store(value)
 
     @property
-    def clean_srgb(self):
-        if self._clean is None:
-            raise ValueError(f'{self.image_name} has no clean image')
-        return self._decode(self._clean)
+    def clean_image(self):
+        return self.original_image[:3] if self._clean is None else self._image(self._clean)
+
+    @clean_image.setter
+    def clean_image(self, value):
+        self._clean = self._store(value)
 
     @property
-    def clean_linear(self):
-        return srgb2linear(self.clean_srgb)
+    def gt_transparent_mask(self):
+        return self._mask.to('cuda', non_blocking=True)
 
-    def release_clean(self):
-        """Phase II never reads the clean targets; free them."""
-        self._clean = None
-
-    @property
-    def glass_mask(self):
-        """(1, H, W) bool annotation M_t. Phase I geometry prior, patch extraction and glass metrics only."""
-        return self._mask.cuda(non_blocking=True)
+    @gt_transparent_mask.setter
+    def gt_transparent_mask(self, value):
+        self._mask = self._store(value)
 
     @property
-    def valid_mask(self):
-        """(1, H, W) bool: pixels covered by the source image (False on undistortion borders)."""
-        return self._valid.cuda(non_blocking=True)
+    def gt_alpha_mask(self):
+        return None if self._alpha is None else self._alpha.to('cuda', non_blocking=True)
+
+    @gt_alpha_mask.setter
+    def gt_alpha_mask(self, value):
+        self._alpha = self._store(value)
+
+
+class MiniCam:
+    def __init__(self, width, height, fovy, fovx, znear, zfar, world_view_transform, full_proj_transform):
+        self.image_width = width
+        self.image_height = height
+        self.FoVy = fovy
+        self.FoVx = fovx
+        self.znear = znear
+        self.zfar = zfar
+        self.world_view_transform = world_view_transform
+        self.projection_matrix = getProjectionMatrix(znear=self.znear, zfar=self.zfar, fovX=self.FoVx, fovY=self.FoVy).transpose(0, 1).cuda()
+        self.full_proj_transform = full_proj_transform
+        view_inv = torch.inverse(self.world_view_transform)
+        self.camera_center = view_inv[3][:3]

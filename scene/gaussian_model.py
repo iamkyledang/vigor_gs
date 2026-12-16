@@ -1,54 +1,218 @@
-"""
-The two canonical Gaussian fields of VIGOR-GS (Sec. 1):
-
-    G_I^0 = {(mu_i, q_i, s_i^(2), p_i, o_i, a_i)}   InterfaceField: 2D disks, occupancy p and opacity o, rendered with p * o
-    G_R^0 = {(mu_j, q_j, s_j^(3), o_j, a_j)}        ReflectionField: 3D ellipsoids, rendered with o
-
-The fields have independent parameters and optimizers. `GaussianField` holds what does not depend on the primitive
-type: parameter storage, the optimizer surgery that densification and pruning need, the 3DGS densification
-schedule and persistence. Per-Gaussian parameters are listed once in `PARAMS`; a subclass that adds one extends the
-tuple and provides its initial value and learning rate. Occupancy, opacity and appearance are canonical, so they
-are time independent; only geometry is deformed (scene/deformation.py).
-
-Derived from the 3DGS / 2DGS GaussianModel (Inria GRAPHDECO, see LICENSE.md).
-"""
-
+# Copyright (C) 2023, Inria
+# GRAPHDECO research group, https://team.inria.fr/graphdeco
+# All rights reserved.
+#
+# This software is free for non-commercial, research and evaluation use
+# under the terms of the LICENSE.md file.
+#
+# For inquiries contact  george.drettakis@inria.fr
+#
 import os
 
 import numpy as np
+import nvdiffrast.torch
 import torch
 from plyfile import PlyData, PlyElement
+from simple_knn._C import distCUDA2
 from torch import nn
 
-from utils.general_utils import build_rotation, get_expon_lr_func, inverse_sigmoid
+from utils.general_utils import build_rotation, build_scaling_rotation, get_expon_lr_func, inverse_sigmoid
+from utils.graphics_utils import BasicPointCloud
 from utils.sh_utils import RGB2SH
+from utils.sph_utils import *
+from utils.system_utils import mkdir_p
 
 
-class GaussianField:
-    SCALE_DIM = 3
-    PARAMS = ('xyz', 'f_dc', 'f_rest', 'opacity', 'scaling', 'rotation')  # stored as self._<name>
-    INIT_OPACITY = 0.1
-    INIT_SCALE_FACTOR = 1.0  # multiplies the squared nearest-neighbor distance used for the initial scale
+class SphMipEncoding(nn.Module):
+    def __init__(self, n_levels: int = 8, plane_size: int = 512, feature_dim: int = 16, Sn: int = 1, dim: int = 1, rand_init: bool = False):
+        super(SphMipEncoding, self).__init__()
+        self.n_levels = n_levels
+        self.plane_size = plane_size
 
-    def __init__(self, sh_degree: int, max_points: int = 1_000_000):
+        self.register_parameter(
+            'fm',
+            nn.Parameter(torch.zeros(Sn, dim, plane_size, 2 * plane_size, feature_dim)),
+        )
+
+        if rand_init:
+            self.init_parameters()
+
+    def init_parameters(self) -> None:
+        nn.init.uniform_(self.fm, -1e-2, 1e-2)
+
+    def forward(self, x, level, index=0, weight=False):
+        """
+        x: [0,1], Nx3
+        level: [0, max_level], Nx1
+        """
+        x[..., 0] = x[..., 0] * 0.5 + 0.25
+
+        decomposed_x = x
+
+        level = torch.broadcast_to(level, decomposed_x.shape[:3]).contiguous()
+
+        fm = self.fm[index]  # [N, L, 2L, feat_dim]
+
+        padding_fm = torch.cat([fm[:, :, self.plane_size :, :], fm, fm[:, :, : self.plane_size, :]], dim=2)
+        enc = nvdiffrast.torch.texture(
+            padding_fm,
+            decomposed_x,
+            mip_level_bias=level * self.n_levels,
+            boundary_mode='clamp',
+            max_mip_level=self.n_levels - 1,
+        )
+
+        enc = (
+            enc.permute(1, 2, 0, 3)
+            .contiguous()
+            .view(
+                x.shape[0],
+                -1,
+            )
+        )
+        return enc
+
+
+class GaussianModel:
+    def setup_functions(self):
+        def build_covariance_from_scaling_rotation(center, scaling, scaling_modifier, rotation):
+            RS = build_scaling_rotation(torch.cat([scaling * scaling_modifier, torch.ones_like(scaling)], dim=-1), rotation).permute(0, 2, 1)
+            trans = torch.zeros((center.shape[0], 4, 4), dtype=torch.float, device='cuda')
+            trans[:, :3, :3] = RS
+            trans[:, 3, :3] = center
+            trans[:, 3, 3] = 1
+            return trans
+
+        self.scaling_activation = torch.exp
+        self.scaling_inverse_activation = torch.log
+
+        self.covariance_activation = build_covariance_from_scaling_rotation
+        self.occupancy_activation = torch.sigmoid
+        self.inverse_occupancy_activation = inverse_sigmoid
+        self.opacity_activation = torch.sigmoid
+        self.inverse_opacity_activation = inverse_sigmoid
+        self.transmissivity_activation = torch.sigmoid
+        self.inverse_transmissivity_activation = inverse_sigmoid
+        self.rotation_activation = torch.nn.functional.normalize
+
+    def __init__(self, sh_degree: int, args):
         self.active_sh_degree = 0
         self.max_sh_degree = sh_degree
-        self.max_points = max_points
-        for name in self.PARAMS:
-            setattr(self, '_' + name, torch.empty(0))
+        self._xyz = torch.empty(0)
+        self._features_dc = torch.empty(0)
+        self._features_rest = torch.empty(0)
+        self._scaling = torch.empty(0)
+        self._rotation = torch.empty(0)
+        self._occupancy = torch.empty(0)
         self.max_radii2D = torch.empty(0)
         self.xyz_gradient_accum = torch.empty(0)
         self.denom = torch.empty(0)
+        self.last_update = torch.empty(0)
         self.optimizer = None
-        self.percent_dense = 0.0
-        self.spatial_lr_scale = 0.0
-        self.xyz_scheduler = None
+        self.percent_dense = 0
+        self.spatial_lr_scale = 0
+        self.setup_functions()
 
-    # ------------------------------------------------------------------ accessors
+        self._roughness = torch.empty(0)
+        self._opacity = torch.empty(0)
+        self._transmissivity = torch.empty(0)
+
+        if args.env_scope_radius > 0:
+            self.ENV_CENTER = torch.tensor([float(c) for c in args.env_scope_center], device='cuda')
+            self.ENV_RADIUS = args.env_scope_radius
+            self.XYZ = [int(float(c)) for c in args.xyz_axis]
+
+            print(self.ENV_CENTER, self.ENV_RADIUS, self.XYZ)
+        else:
+            self.ENV_CENTER = torch.tensor([0, 0, 0], device='cuda')
+            self.ENV_RADIUS = torch.inf
+            self.XYZ = [0, 1, 2]
+
+        #################################################################################################
+        n_levels = 9
+        plane_size = 2 ** (n_levels)
+
+        self.sph_dim = 16
+        self.dim = 1
+
+        self.dir_encoding = SphMipEncoding(n_levels, plane_size, self.sph_dim, 1, self.dim, args.rand_init).cuda()
+        print('SphMipEncoding ### level:', n_levels, '  size:', plane_size)
+
+        self.gsfeat_dim = 4
+        run_dim = args.run_dim
+
+        self.light_mlp = nn.Sequential(
+            nn.Linear(self.sph_dim * self.gsfeat_dim + self.sph_dim, run_dim),
+            nn.ReLU(inplace=True),
+            nn.Linear(run_dim, run_dim),
+            nn.ReLU(inplace=True),
+            nn.Linear(run_dim, 4),
+        ).cuda()
+
+    def capture(self):
+        return (
+            self.active_sh_degree,
+            self._xyz,
+            self._features_dc,
+            self._features_rest,
+            self._scaling,
+            self._rotation,
+            self._occupancy,
+            self._transmissivity,
+            self.max_radii2D,
+            self.xyz_gradient_accum,
+            self.denom,
+            self.last_update,
+            self.optimizer.state_dict(),
+            self.spatial_lr_scale,
+        )
+
+    def restore(self, model_args, training_args):
+        (
+            self.active_sh_degree,
+            self._xyz,
+            self._features_dc,
+            self._features_rest,
+            self._scaling,
+            self._rotation,
+            self._occupancy,
+            self._transmissivity,
+            self.max_radii2D,
+            xyz_gradient_accum,
+            denom,
+            last_update,
+            opt_dict,
+            self.spatial_lr_scale,
+        ) = model_args
+        self.training_setup(training_args)
+        self.xyz_gradient_accum = xyz_gradient_accum
+        self.denom = denom
+        self.last_update = last_update
+        self.optimizer.load_state_dict(opt_dict)
 
     @property
-    def num_points(self):
-        return self._xyz.shape[0]
+    def get_reflectance(self):
+        return torch.sigmoid(self._reflectance + inverse_sigmoid(0.5))
+
+    @property
+    def get_inside_mask(self):
+        return torch.sum((self.get_xyz - self.ENV_CENTER) ** 2, dim=-1, keepdim=True) < self.ENV_RADIUS**2
+
+    @property
+    def get_roughness(self):
+        return torch.sigmoid(self._roughness)
+
+    @property
+    def get_language_feature(self):
+        return torch.tanh(self._language_feature)
+
+    @property
+    def get_scaling(self):
+        return self.scaling_activation(self._scaling)
+
+    @property
+    def get_rotation(self):
+        return self.rotation_activation(self._rotation)
 
     @property
     def get_xyz(self):
@@ -56,429 +220,464 @@ class GaussianField:
 
     @property
     def get_features(self):
-        return torch.cat((self._f_dc, self._f_rest), dim=1)
+        features_dc = self._features_dc
+        features_rest = self._features_rest
+        return torch.cat((features_dc, features_rest), dim=1)
 
     @property
-    def get_scaling(self):
-        return torch.exp(self._scaling)
-
-    @property
-    def get_rotation(self):
-        return nn.functional.normalize(self._rotation, dim=-1)
+    def get_occupancy(self):
+        return self.occupancy_activation(self._occupancy)
 
     @property
     def get_opacity(self):
-        return torch.sigmoid(self._opacity)
+        return self.opacity_activation(self._opacity)
 
     @property
-    def get_presence(self):
-        """What densification prunes on and resets: the opacity here, the occupancy of the interface."""
-        return self.get_opacity
+    def get_transmissivity(self):
+        return self.transmissivity_activation(self._transmissivity)
+
+    def get_covariance(self, scaling_modifier=1):
+        return self.covariance_activation(self.get_xyz, self.get_scaling, scaling_modifier, self._rotation)
 
     def oneupSHdegree(self):
         if self.active_sh_degree < self.max_sh_degree:
             self.active_sh_degree += 1
 
-    # ------------------------------------------------------------------ initialization
-
-    def _initial_rotation(self, num_points):
-        rotation = torch.zeros((num_points, 4), device='cuda')
-        rotation[:, 0] = 1
-        return rotation
-
-    def _initial_extra_params(self, num_points):
-        return {}
-
-    def create_from_points(self, points, colors, spatial_lr_scale: float):
-        """points: (N, 3) world positions, colors: (N, 3) linear RGB (may exceed 1 for the reflection field)."""
-        from simple_knn._C import distCUDA2
-
+    def create_from_pcd(self, pcd: BasicPointCloud, spatial_lr_scale: float):
         self.spatial_lr_scale = spatial_lr_scale
-        points = torch.as_tensor(points, dtype=torch.float32).cuda()
-        colors = torch.as_tensor(colors, dtype=torch.float32).cuda()
-        num_points = points.shape[0]
-        features = torch.zeros((num_points, 3, (self.max_sh_degree + 1) ** 2), device='cuda')
-        features[:, :, 0] = RGB2SH(colors)
-        dist2 = torch.clamp_min(distCUDA2(points), 1e-7) * self.INIT_SCALE_FACTOR
-        initial = {
-            'xyz': points,
-            'f_dc': features[:, :, 0:1].transpose(1, 2).contiguous(),
-            'f_rest': features[:, :, 1:].transpose(1, 2).contiguous(),
-            'opacity': inverse_sigmoid(self.INIT_OPACITY * torch.ones((num_points, 1), device='cuda')),
-            'scaling': torch.log(torch.sqrt(dist2))[..., None].repeat(1, self.SCALE_DIM),
-            'rotation': self._initial_rotation(num_points),
-        }
-        initial.update(self._initial_extra_params(num_points))
-        for name in self.PARAMS:
-            setattr(self, '_' + name, nn.Parameter(initial[name].requires_grad_(True)))
-        self.max_radii2D = torch.zeros(num_points, device='cuda')
+        fused_point_cloud = torch.tensor(np.asarray(pcd.points)).float().cuda()
+        fused_color = RGB2SH(torch.tensor(np.asarray(pcd.colors)).float().cuda())
+        features = torch.zeros((fused_color.shape[0], 3, (self.max_sh_degree + 1) ** 2)).float().cuda()
+        features[:, :3, 0] = fused_color
+        features[:, 3:, 1:] = 0.0
 
-    # ------------------------------------------------------------------ optimization
+        print('Number of points at initialisation : ', fused_point_cloud.shape[0])
 
-    def _learning_rates(self, opt):
-        return {
-            'xyz': opt.position_lr_init * self.spatial_lr_scale,
-            'f_dc': opt.feature_lr,
-            'f_rest': opt.feature_lr / 20.0,
-            'opacity': opt.opacity_lr,
-            'scaling': opt.scaling_lr,
-            'rotation': opt.rotation_lr,
-        }
+        dist2 = torch.clamp_min(distCUDA2(torch.from_numpy(np.asarray(pcd.points)).float().cuda()), 0.0000001) * 0.1
+        scales = torch.log(torch.sqrt(dist2))[..., None].repeat(1, 2)
+        rots = torch.rand((fused_point_cloud.shape[0], 4), device='cuda')
 
-    def training_setup(self, opt):
-        self.percent_dense = opt.percent_dense
-        self._reset_densification_stats()
-        rates = self._learning_rates(opt)
-        groups = [{'params': [getattr(self, '_' + name)], 'lr': rates[name], 'name': name} for name in self.PARAMS]
-        self.optimizer = torch.optim.Adam(groups, lr=0.0, eps=1e-15)
-        self.xyz_scheduler = get_expon_lr_func(lr_init=opt.position_lr_init * self.spatial_lr_scale, lr_final=opt.position_lr_final * self.spatial_lr_scale,
-                                               lr_delay_mult=opt.position_lr_delay_mult, max_steps=opt.position_lr_max_steps)
+        occupancies = self.inverse_occupancy_activation(0.1 * torch.ones((fused_point_cloud.shape[0], 1), dtype=torch.float, device='cuda'))
+        opacities = self.inverse_opacity_activation(0.5 * torch.ones((fused_point_cloud.shape[0], 1), dtype=torch.float, device='cuda'))
+        transmissivities = self.inverse_transmissivity_activation(0.5 * torch.ones((fused_point_cloud.shape[0], 1), dtype=torch.float, device='cuda'))
+
+        self._xyz = nn.Parameter(fused_point_cloud.requires_grad_(True))
+        self._features_dc = nn.Parameter(features[:, :, 0:1].transpose(1, 2).contiguous().requires_grad_(True))
+        self._features_rest = nn.Parameter(features[:, :, 1:].transpose(1, 2).contiguous().requires_grad_(True))
+        self._scaling = nn.Parameter(scales.requires_grad_(True))
+        self._rotation = nn.Parameter(rots.requires_grad_(True))
+        self._occupancy = nn.Parameter(occupancies.requires_grad_(True))
+        self._opacity = nn.Parameter(opacities.requires_grad_(True))
+        self._transmissivity = nn.Parameter(transmissivities.requires_grad_(True))
+        self.max_radii2D = torch.zeros((self.get_xyz.shape[0]), device='cuda')
+
+        self._roughness = nn.Parameter((torch.zeros((fused_point_cloud.shape[0], 1), device='cuda')).requires_grad_(True))
+        self._reflectance = nn.Parameter((torch.zeros((fused_point_cloud.shape[0], 1), device='cuda')).requires_grad_(True))
+        self._language_feature = nn.Parameter(torch.zeros((fused_point_cloud.shape[0], self.gsfeat_dim), device='cuda').requires_grad_(True))
+
+    def training_setup(self, training_args):
+        self.percent_dense = training_args.percent_dense
+        self.xyz_gradient_accum = torch.zeros((self.get_xyz.shape[0], 1), device='cuda')
+        self.denom = torch.zeros((self.get_xyz.shape[0], 1), device='cuda')
+        self.last_update = torch.zeros((self.get_xyz.shape[0], 1), device='cuda', dtype=torch.int)
+
+        l = [
+            {'params': [self._xyz], 'lr': training_args.position_lr_init * self.spatial_lr_scale, 'name': 'xyz'},
+            {'params': [self._features_dc], 'lr': training_args.feature_lr, 'name': 'f_dc'},
+            {'params': [self._features_rest], 'lr': training_args.feature_lr / 20.0, 'name': 'f_rest'},
+            {'params': [self._occupancy], 'lr': training_args.occupancy_lr, 'name': 'occupancy'},
+            {'params': [self._opacity], 'lr': training_args.opacity_lr, 'name': 'opacity'},
+            {'params': [self._transmissivity], 'lr': training_args.transmissivity_lr, 'name': 'transmissivity'},
+            {'params': [self._scaling], 'lr': training_args.scaling_lr, 'name': 'scaling'},
+            {'params': [self._rotation], 'lr': training_args.rotation_lr, 'name': 'rotation'},
+        ]
+
+        l.extend(
+            [
+                {'params': [self._roughness], 'lr': training_args.roughness_lr, 'name': 'roughness'},
+                {'params': [self._reflectance], 'lr': training_args.reflectance_lr, 'name': 'reflectance'},
+                {'params': [self._language_feature], 'lr': training_args.feature_lr, 'name': 'feature'},
+                {'params': list(self.light_mlp.parameters()), 'lr': training_args.mlp_lr, 'name': 'light_mlp'},
+                {'params': list(self.dir_encoding.parameters()), 'lr': training_args.encoding_lr, 'name': 'dir_encoding'},
+            ]
+        )
+
+        self.optimizer = torch.optim.Adam(l, lr=0.0, eps=1e-15)
+        self.xyz_scheduler_args = get_expon_lr_func(
+            lr_init=training_args.position_lr_init * self.spatial_lr_scale,
+            lr_final=training_args.position_lr_final * self.spatial_lr_scale,
+            lr_delay_mult=training_args.position_lr_delay_mult,
+            max_steps=training_args.position_lr_max_steps,
+        )
 
     def update_learning_rate(self, iteration):
-        for group in self.optimizer.param_groups:
-            if group['name'] == 'xyz':
-                group['lr'] = self.xyz_scheduler(iteration)
+        """Learning rate scheduling per step"""
+        for param_group in self.optimizer.param_groups:
+            if param_group['name'] == 'xyz':
+                lr = self.xyz_scheduler_args(iteration)
+                param_group['lr'] = lr
+                return lr
 
-    def freeze(self):
-        """Turn the field into a constant: no gradients, no optimizer, no densification buffers."""
-        for name in self.PARAMS:
-            setattr(self, '_' + name, getattr(self, '_' + name).detach().requires_grad_(False))
-        self.optimizer = None
-        self.xyz_gradient_accum = self.denom = torch.empty(0)
+    def update_learning_rate_by_name(self, name: str, lr: float):
+        for param_group in self.optimizer.param_groups:
+            if param_group['name'] == name:
+                param_group['lr'] = lr
 
-    # ------------------------------------------------------------------ persistence
+    def construct_list_of_attributes(self):
+        l = [
+            'x',
+            'y',
+            'z',
+        ]
 
-    def capture(self):
-        return {
-            'active_sh_degree': self.active_sh_degree,
-            'spatial_lr_scale': self.spatial_lr_scale,
-            'params': {name: getattr(self, '_' + name).detach() for name in self.PARAMS},
-            'max_radii2D': self.max_radii2D,
-            'xyz_gradient_accum': self.xyz_gradient_accum,
-            'denom': self.denom,
-            'optimizer': self.optimizer.state_dict() if self.optimizer is not None else None,
-        }
+        # All channels except the 3 DC
+        for i in range(self._features_dc.shape[1] * self._features_dc.shape[2]):
+            l.append('f_dc_{}'.format(i))
+        for i in range(self._features_rest.shape[1] * self._features_rest.shape[2]):
+            l.append('f_rest_{}'.format(i))
 
-    def restore(self, state, opt=None):
-        """Load a captured state; with `opt`, also rebuild the optimizer and its moments (resume)."""
-        self.active_sh_degree = state['active_sh_degree']
-        self.spatial_lr_scale = state['spatial_lr_scale']
-        for name in self.PARAMS:
-            setattr(self, '_' + name, nn.Parameter(state['params'][name].cuda().requires_grad_(opt is not None)))
-        self.max_radii2D = state['max_radii2D'].cuda()
-        if opt is None:
-            self.freeze()
-            return
-        self.training_setup(opt)
-        self.xyz_gradient_accum = state['xyz_gradient_accum'].cuda()
-        self.denom = state['denom'].cuda()
-        if state.get('optimizer') is not None:
-            self.optimizer.load_state_dict(state['optimizer'])
+        l.append('occupancy')
+        l.append('opacity')
+        l.append('transmissivity')
+
+        for i in range(self._scaling.shape[1]):
+            l.append('scale_{}'.format(i))
+        for i in range(self._rotation.shape[1]):
+            l.append('rot_{}'.format(i))
+
+        for i in range(self._roughness.shape[1]):
+            l.append('roughness_{}'.format(i))
+        for i in range(self._reflectance.shape[1]):
+            l.append('reflectance_{}'.format(i))
+
+        for i in range(self._language_feature.shape[1]):
+            l.append('feature_{}'.format(i))
+
+        return l
 
     def save_ply(self, path):
-        """Canonical field as a PLY in the 3DGS layout, for viewers."""
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        names, columns = [], []
-        for name in self.PARAMS:
-            tensor = getattr(self, '_' + name).detach()
-            if name in ('f_dc', 'f_rest'):
-                tensor = tensor.transpose(1, 2).flatten(start_dim=1)
-            columns.append(tensor.cpu().numpy().reshape(self.num_points, -1))
-            prefix = {'scaling': 'scale', 'rotation': 'rot'}.get(name, name)
-            if name == 'xyz':
-                names += ['x', 'y', 'z']
-                columns.append(np.zeros_like(columns[-1]))
-                names += ['nx', 'ny', 'nz']
-            elif columns[-1].shape[1] == 1 and name not in ('scaling',):
-                names.append(prefix)
-            else:
-                names += [f'{prefix}_{i}' for i in range(columns[-1].shape[1])]
-        elements = np.empty(self.num_points, dtype=[(n, 'f4') for n in names])
-        elements[:] = list(map(tuple, np.concatenate(columns, axis=1)))
-        PlyData([PlyElement.describe(elements, 'vertex')]).write(path)
+        mkdir_p(os.path.dirname(path))
 
-    # ------------------------------------------------------------------ optimizer surgery
+        xyz = self._xyz.detach().cpu().numpy()
 
-    def _set_params(self, tensors):
-        for name, tensor in tensors.items():
-            setattr(self, '_' + name, tensor)
+        f_dc = self._features_dc.detach().transpose(1, 2).flatten(start_dim=1).contiguous().cpu().numpy()
+        f_rest = self._features_rest.detach().transpose(1, 2).flatten(start_dim=1).contiguous().cpu().numpy()
 
-    def _replace_in_optimizer(self, tensor, name):
-        """Swap the parameter `name` for `tensor`, zeroing its Adam moments."""
+        occupancies = self._occupancy.detach().cpu().numpy()
+        opacity = self._opacity.detach().cpu().numpy()
+        transmissivity = self._transmissivity.detach().cpu().numpy()
+        scale = self._scaling.detach().cpu().numpy()
+        rotation = self._rotation.detach().cpu().numpy()
+
+        roughness = self._roughness.detach().cpu().numpy()
+        reflectance = self._reflectance.detach().cpu().numpy()
+
+        language_feature = self._language_feature.detach().cpu().numpy()
+
+        dtype_full = [(attribute, 'f4') for attribute in self.construct_list_of_attributes()]
+
+        elements = np.empty(xyz.shape[0], dtype=dtype_full)
+        attributes = np.concatenate((xyz, f_dc, f_rest, occupancies, opacity, transmissivity, scale, rotation, roughness, reflectance, language_feature), axis=1)
+        elements[:] = list(map(tuple, attributes))
+        el = PlyElement.describe(elements, 'vertex')
+        PlyData([el]).write(path)
+
+        torch.save(self.light_mlp, path.split('point_cloud.ply')[0] + '/light_mlp.pt')
+        torch.save(self.dir_encoding, path.split('point_cloud.ply')[0] + '/dir_encoding.pt')
+
+    def reset_occupancy(self):
+        self._occupancy.data[torch.isnan(self._occupancy.data.mean(dim=-1))] = 0.0
+        self._occupancy.data[torch.isnan(self._xyz.data.mean(dim=-1))] = 0.0
+        self._occupancy.data[torch.isnan(self._scaling.data.mean(dim=-1))] = 0.0
+        self._occupancy.data[torch.isnan(self._rotation.data.mean(dim=-1))] = 0.0
+
+        occupancies_new = self.inverse_occupancy_activation(torch.min(self.get_occupancy, torch.ones_like(self.get_occupancy) * 0.01))
+        optimizable_tensors = self.replace_tensor_to_optimizer(occupancies_new, 'occupancy')
+        self._occupancy = optimizable_tensors['occupancy']
+
+    def reset_opacity(self):
+        self._opacity.data[torch.isnan(self._opacity.data.mean(dim=-1))] = 0.0
+        self._opacity.data[torch.isnan(self._xyz.data.mean(dim=-1))] = 0.0
+        self._opacity.data[torch.isnan(self._scaling.data.mean(dim=-1))] = 0.0
+        self._opacity.data[torch.isnan(self._rotation.data.mean(dim=-1))] = 0.0
+
+        opacities_new = self.inverse_opacity_activation(torch.min(self.get_opacity, torch.ones_like(self.get_opacity) * 0.01))
+        optimizable_tensors = self.replace_tensor_to_optimizer(opacities_new, 'opacity')
+        self._opacity = optimizable_tensors['opacity']
+
+    def load_ply(self, path):
+
+        plydata = PlyData.read(path)
+
+        xyz = np.stack((np.asarray(plydata.elements[0]['x']), np.asarray(plydata.elements[0]['y']), np.asarray(plydata.elements[0]['z'])), axis=1)
+
+        occupancies = np.asarray(plydata.elements[0]['occupancy'])[..., np.newaxis]
+        opacities = np.asarray(plydata.elements[0]['opacity'])[..., np.newaxis]
+        transmissivities = np.asarray(plydata.elements[0]['transmissivity'])[..., np.newaxis]
+
+        features_dc = np.zeros((xyz.shape[0], 3, 1))
+        features_dc[:, 0, 0] = np.asarray(plydata.elements[0]['f_dc_0'])
+        features_dc[:, 1, 0] = np.asarray(plydata.elements[0]['f_dc_1'])
+        features_dc[:, 2, 0] = np.asarray(plydata.elements[0]['f_dc_2'])
+
+        extra_f_names = [p.name for p in plydata.elements[0].properties if p.name.startswith('f_rest_')]
+        extra_f_names = sorted(extra_f_names, key=lambda x: int(x.split('_')[-1]))
+        assert len(extra_f_names) == 3 * (self.max_sh_degree + 1) ** 2 - 3
+        features_extra = np.zeros((xyz.shape[0], len(extra_f_names)))
+        for idx, attr_name in enumerate(extra_f_names):
+            features_extra[:, idx] = np.asarray(plydata.elements[0][attr_name])
+        # Reshape (P,F*SH_coeffs) to (P, F, SH_coeffs except DC)
+        features_extra = features_extra.reshape((features_extra.shape[0], 3, (self.max_sh_degree + 1) ** 2 - 1))
+
+        scale_names = [p.name for p in plydata.elements[0].properties if p.name.startswith('scale_')]
+        scale_names = sorted(scale_names, key=lambda x: int(x.split('_')[-1]))
+        scales = np.zeros((xyz.shape[0], len(scale_names)))
+        for idx, attr_name in enumerate(scale_names):
+            scales[:, idx] = np.asarray(plydata.elements[0][attr_name])
+
+        rot_names = [p.name for p in plydata.elements[0].properties if p.name.startswith('rot')]
+        rot_names = sorted(rot_names, key=lambda x: int(x.split('_')[-1]))
+        rots = np.zeros((xyz.shape[0], len(rot_names)))
+        for idx, attr_name in enumerate(rot_names):
+            rots[:, idx] = np.asarray(plydata.elements[0][attr_name])
+
+        roughness_names = [p.name for p in plydata.elements[0].properties if p.name.startswith('roughness')]
+        roughness = np.zeros((xyz.shape[0], len(roughness_names)))
+        for idx, attr_name in enumerate(roughness_names):
+            roughness[:, idx] = np.asarray(plydata.elements[0][attr_name])
+
+        reflectance_names = [p.name for p in plydata.elements[0].properties if p.name.startswith('reflectance')]
+        reflectance = np.zeros((xyz.shape[0], len(reflectance_names)))
+        for idx, attr_name in enumerate(reflectance_names):
+            reflectance[:, idx] = np.asarray(plydata.elements[0][attr_name])
+
+        language_feature_names = [p.name for p in plydata.elements[0].properties if p.name.startswith('feature')]
+        language_feature_names = sorted(language_feature_names, key=lambda x: int(x.split('_')[-1]))
+        language_feature = np.zeros((xyz.shape[0], len(language_feature_names)))
+        for idx, attr_name in enumerate(language_feature_names):
+            language_feature[:, idx] = np.asarray(plydata.elements[0][attr_name])
+
+        self._xyz = nn.Parameter(torch.tensor(xyz, dtype=torch.float, device='cuda').requires_grad_(True))
+        self._features_dc = nn.Parameter(torch.tensor(features_dc, dtype=torch.float, device='cuda').transpose(1, 2).contiguous().requires_grad_(True))
+        self._features_rest = nn.Parameter(torch.tensor(features_extra, dtype=torch.float, device='cuda').transpose(1, 2).contiguous().requires_grad_(True))
+        self._occupancy = nn.Parameter(torch.tensor(occupancies, dtype=torch.float, device='cuda').requires_grad_(True))
+        self._opacity = nn.Parameter(torch.tensor(opacities, dtype=torch.float, device='cuda').requires_grad_(True))
+        self._transmissivity = nn.Parameter(torch.tensor(transmissivities, dtype=torch.float, device='cuda').requires_grad_(True))
+        self._scaling = nn.Parameter(torch.tensor(scales, dtype=torch.float, device='cuda').requires_grad_(True))
+        self._rotation = nn.Parameter(torch.tensor(rots, dtype=torch.float, device='cuda').requires_grad_(True))
+
+        self._roughness = nn.Parameter(torch.tensor(roughness, dtype=torch.float, device='cuda').requires_grad_(True))
+        self._reflectance = nn.Parameter(torch.tensor(reflectance, dtype=torch.float, device='cuda').requires_grad_(True))
+
+        self._language_feature = nn.Parameter(torch.tensor(language_feature, dtype=torch.float, device='cuda').requires_grad_(True))
+
+        self.active_sh_degree = self.max_sh_degree
+        self.max_radii2D = torch.zeros((self.get_xyz.shape[0]), device='cuda')
+
+        # Whole modules written by training itself (torch.save(module)), so they need the full unpickler:
+        # torch >= 2.6 defaults to weights_only=True, which refuses nn.Sequential.
+        self.light_mlp = torch.load(path.split('point_cloud.ply')[0] + '/light_mlp.pt', weights_only=False)
+        self.dir_encoding = torch.load(path.split('point_cloud.ply')[0] + '/dir_encoding.pt', weights_only=False)
+        print('Load Path', path)
+
+    def replace_tensor_to_optimizer(self, tensor, name):
+        optimizable_tensors = {}
         for group in self.optimizer.param_groups:
-            if group['name'] != name:
+            if group['name'] == 'light_mlp' or group['name'] == 'dir_encoding':
                 continue
-            state = self.optimizer.state.pop(group['params'][0], None)
-            group['params'][0] = nn.Parameter(tensor.requires_grad_(True))
-            if state is not None:
-                state['exp_avg'] = torch.zeros_like(tensor)
-                state['exp_avg_sq'] = torch.zeros_like(tensor)
-                self.optimizer.state[group['params'][0]] = state
-            self._set_params({name: group['params'][0]})
 
-    def _prune_optimizer(self, keep):
-        tensors = {}
+            if group['name'] == name:
+                stored_state = self.optimizer.state.get(group['params'][0], None)
+                stored_state['exp_avg'] = torch.zeros_like(tensor)
+                stored_state['exp_avg_sq'] = torch.zeros_like(tensor)
+
+                del self.optimizer.state[group['params'][0]]
+                group['params'][0] = nn.Parameter(tensor.requires_grad_(True))
+                self.optimizer.state[group['params'][0]] = stored_state
+
+                optimizable_tensors[group['name']] = group['params'][0]
+        return optimizable_tensors
+
+    def _prune_optimizer(self, mask):
+        optimizable_tensors = {}
         for group in self.optimizer.param_groups:
-            state = self.optimizer.state.pop(group['params'][0], None)
-            group['params'][0] = nn.Parameter(group['params'][0][keep].requires_grad_(True))
-            if state is not None:
-                state['exp_avg'] = state['exp_avg'][keep]
-                state['exp_avg_sq'] = state['exp_avg_sq'][keep]
-                self.optimizer.state[group['params'][0]] = state
-            tensors[group['name']] = group['params'][0]
-        return tensors
+            if group['name'] == 'light_mlp' or group['name'] == 'dir_encoding':
+                continue
 
-    def _extend_optimizer(self, new):
-        """Append new Gaussians; surviving Gaussians keep their Adam moments, new ones start at zero."""
-        tensors = {}
+            stored_state = self.optimizer.state.get(group['params'][0], None)
+            if stored_state is not None:
+                stored_state['exp_avg'] = stored_state['exp_avg'][mask]
+                stored_state['exp_avg_sq'] = stored_state['exp_avg_sq'][mask]
+
+                del self.optimizer.state[group['params'][0]]
+                group['params'][0] = nn.Parameter((group['params'][0][mask].requires_grad_(True)))
+                self.optimizer.state[group['params'][0]] = stored_state
+
+                optimizable_tensors[group['name']] = group['params'][0]
+            else:
+                group['params'][0] = nn.Parameter(group['params'][0][mask].requires_grad_(True))
+                optimizable_tensors[group['name']] = group['params'][0]
+        return optimizable_tensors
+
+    def prune_points(self, mask):
+        valid_points_mask = ~mask
+        optimizable_tensors = self._prune_optimizer(valid_points_mask)
+
+        self._xyz = optimizable_tensors['xyz']
+        self._features_dc = optimizable_tensors['f_dc']
+        self._features_rest = optimizable_tensors['f_rest']
+        self._occupancy = optimizable_tensors['occupancy']
+        self._opacity = optimizable_tensors['opacity']
+        self._transmissivity = optimizable_tensors['transmissivity']
+        self._scaling = optimizable_tensors['scaling']
+        self._rotation = optimizable_tensors['rotation']
+
+        self._reflectance = optimizable_tensors['reflectance']
+        self._roughness = optimizable_tensors['roughness']
+
+        self._language_feature = optimizable_tensors['feature']
+
+        self.xyz_gradient_accum = self.xyz_gradient_accum[valid_points_mask]
+
+        self.denom = self.denom[valid_points_mask]
+        self.last_update = self.last_update[valid_points_mask]
+        self.max_radii2D = self.max_radii2D[valid_points_mask]
+
+    def cat_tensors_to_optimizer(self, tensors_dict):
+        optimizable_tensors = {}
         for group in self.optimizer.param_groups:
-            extension = new[group['name']]
-            state = self.optimizer.state.pop(group['params'][0], None)
-            group['params'][0] = nn.Parameter(torch.cat((group['params'][0], extension), dim=0).requires_grad_(True))
-            if state is not None:
-                state['exp_avg'] = torch.cat((state['exp_avg'], torch.zeros_like(extension)), dim=0)
-                state['exp_avg_sq'] = torch.cat((state['exp_avg_sq'], torch.zeros_like(extension)), dim=0)
-                self.optimizer.state[group['params'][0]] = state
-            tensors[group['name']] = group['params'][0]
-        return tensors
+            if group['name'] == 'light_mlp' or group['name'] == 'dir_encoding':
+                continue
 
-    def _reset_densification_stats(self):
-        self.xyz_gradient_accum = torch.zeros((self.num_points, 1), device='cuda')
-        self.denom = torch.zeros((self.num_points, 1), device='cuda')
+            assert len(group['params']) == 1
+            extension_tensor = tensors_dict[group['name']]
+            stored_state = self.optimizer.state.get(group['params'][0], None)
+            if stored_state is not None:
+                stored_state['exp_avg'] = torch.cat((stored_state['exp_avg'], torch.zeros_like(extension_tensor)), dim=0)
+                stored_state['exp_avg_sq'] = torch.cat((stored_state['exp_avg_sq'], torch.zeros_like(extension_tensor)), dim=0)
 
-    def prune_points(self, remove):
-        keep = ~remove
-        self._set_params(self._prune_optimizer(keep))
-        self.xyz_gradient_accum = self.xyz_gradient_accum[keep]
-        self.denom = self.denom[keep]
-        self.max_radii2D = self.max_radii2D[keep]
+                del self.optimizer.state[group['params'][0]]
+                group['params'][0] = nn.Parameter(torch.cat((group['params'][0], extension_tensor), dim=0).requires_grad_(True))
+                self.optimizer.state[group['params'][0]] = stored_state
 
-    def _add_points(self, new):
-        self._set_params(self._extend_optimizer(new))
-        self._reset_densification_stats()
-        self.max_radii2D = torch.zeros(self.num_points, device='cuda')
+                optimizable_tensors[group['name']] = group['params'][0]
+            else:
+                group['params'][0] = nn.Parameter(torch.cat((group['params'][0], extension_tensor), dim=0).requires_grad_(True))
+                optimizable_tensors[group['name']] = group['params'][0]
 
-    # ------------------------------------------------------------------ densification (3DGS schedule)
+        return optimizable_tensors
 
-    def add_densification_stats(self, gradient_norm, visible):
-        """Accumulate a per-Gaussian positional gradient norm (screen space for disks, world space for rays)."""
-        self.xyz_gradient_accum[visible] += gradient_norm[visible]
-        self.denom[visible] += 1
+    def densification_postfix(
+        self, new_xyz, new_features_dc, new_features_rest, new_occupancies, new_opacity, new_transmissivity, new_scaling, new_rotation, new_reflectance, new_roughness, new_language_feature
+    ):
+        d = {
+            'xyz': new_xyz,
+            'f_dc': new_features_dc,
+            'f_rest': new_features_rest,
+            'occupancy': new_occupancies,
+            'opacity': new_opacity,
+            'transmissivity': new_transmissivity,
+            'scaling': new_scaling,
+            'rotation': new_rotation,
+            'reflectance': new_reflectance,
+            'roughness': new_roughness,
+            'feature': new_language_feature,
+        }
 
-    def update_max_radii(self, radii, visible):
-        self.max_radii2D[visible] = torch.max(self.max_radii2D[visible], radii[visible].float())
+        optimizable_tensors = self.cat_tensors_to_optimizer(d)
+        self._xyz = optimizable_tensors['xyz']
+        self._features_dc = optimizable_tensors['f_dc']
+        self._features_rest = optimizable_tensors['f_rest']
+        self._occupancy = optimizable_tensors['occupancy']
+        self._opacity = optimizable_tensors['opacity']
+        self._transmissivity = optimizable_tensors['transmissivity']
+        self._scaling = optimizable_tensors['scaling']
+        self._rotation = optimizable_tensors['rotation']
 
-    def _split(self, selected, N=2):
-        new = {}
-        for name in self.PARAMS:
-            param = getattr(self, '_' + name)[selected]
-            new[name] = param.repeat(N, *([1] * (param.dim() - 1)))
-        stds = self.get_scaling[selected].repeat(N, 1)
-        if self.SCALE_DIM == 2:  # a disk has no extent along its normal
-            stds = torch.cat([stds, torch.zeros_like(stds[:, :1])], dim=-1)
-        samples = torch.normal(mean=torch.zeros_like(stds), std=stds)
-        rotations = build_rotation(self._rotation[selected]).repeat(N, 1, 1)
-        new['xyz'] = torch.bmm(rotations, samples.unsqueeze(-1)).squeeze(-1) + self.get_xyz[selected].repeat(N, 1)
-        new['scaling'] = torch.log(self.get_scaling[selected].repeat(N, 1) / (0.8 * N))
-        self._add_points(new)
-        self.prune_points(torch.cat((selected, torch.zeros(N * int(selected.sum()), device='cuda', dtype=torch.bool))))
+        self._reflectance = optimizable_tensors['reflectance']
+        self._roughness = optimizable_tensors['roughness']
 
-    def densify(self, max_grad, extent):
-        """Clone small and split large Gaussians with a large mean gradient, within the point budget."""
-        grads = (self.xyz_gradient_accum / self.denom).nan_to_num(0.0).squeeze(-1)
-        budget = self.max_points - self.num_points
-        if budget <= 0:
-            return
-        candidates = (grads >= max_grad).nonzero().squeeze(-1)
-        if candidates.numel() > budget:  # a clone and a split each add one Gaussian: keep the strongest
-            candidates = candidates[torch.topk(grads[candidates], budget).indices]
-        selected = torch.zeros_like(grads, dtype=torch.bool)
-        selected[candidates] = True
-        large = self.get_scaling.max(dim=1).values > self.percent_dense * extent
-        clone = selected & ~large
-        if clone.any():
-            self._add_points({name: getattr(self, '_' + name)[clone] for name in self.PARAMS})
-            selected = torch.cat([selected, torch.zeros(int(clone.sum()), device='cuda', dtype=torch.bool)])
-            large = torch.cat([large, torch.zeros(int(clone.sum()), device='cuda', dtype=torch.bool)])
-        split = selected & large
-        if split.any():
-            self._split(split)
+        self._language_feature = optimizable_tensors['feature']
 
-    def densify_and_prune(self, max_grad, min_presence, extent, max_screen_size=None, prune_large=False):
-        """
-        3DGS densification step. After the first presence reset (`prune_large`), Gaussians larger than 10% of the
-        scene extent are removed, and with `max_screen_size` also those whose screen radius exceeded it: without
-        this, a few huge Gaussians in wide scenes cover every tile and make the rasterizer buffers explode.
-        """
-        self.densify(max_grad, extent)
-        remove = (self.get_presence[:, 0] < min_presence) | ~torch.isfinite(self._xyz).all(-1)
-        if prune_large:
-            remove |= self.get_scaling.max(dim=1).values > 0.1 * extent
-            if max_screen_size:
-                remove |= self.max_radii2D > max_screen_size
-        if remove.all():
-            remove[self.get_presence[:, 0].argmax()] = False
-        self.prune_points(remove)
+        self.xyz_gradient_accum = torch.zeros((self.get_xyz.shape[0], 1), device='cuda')
+        self.denom = torch.zeros((self.get_xyz.shape[0], 1), device='cuda')
+        self.max_radii2D = torch.zeros((self.get_xyz.shape[0]), device='cuda')
+
+    def densify_and_split(self, grads, grad_threshold, scene_extent, N=2):
+        n_init_points = self.get_xyz.shape[0]
+        # Extract points that satisfy the gradient condition
+        padded_grad = torch.zeros((n_init_points), device='cuda')
+        padded_grad[: grads.shape[0]] = grads.squeeze()
+        selected_pts_mask = torch.where(padded_grad >= grad_threshold, True, False)
+        selected_pts_mask = torch.logical_and(selected_pts_mask, torch.max(self.get_scaling, dim=1).values > self.percent_dense * scene_extent)
+
+        stds = self.get_scaling[selected_pts_mask].repeat(N, 1)
+        stds = torch.cat([stds, 0 * torch.ones_like(stds[:, :1])], dim=-1)
+        means = torch.zeros_like(stds)
+        samples = torch.normal(mean=means, std=stds)
+        rots = build_rotation(self._rotation[selected_pts_mask]).repeat(N, 1, 1)
+        new_xyz = torch.bmm(rots, samples.unsqueeze(-1)).squeeze(-1) + self.get_xyz[selected_pts_mask].repeat(N, 1)
+        new_scaling = self.scaling_inverse_activation(self.get_scaling[selected_pts_mask].repeat(N, 1) / (0.8 * N))
+        new_rotation = self._rotation[selected_pts_mask].repeat(N, 1)
+        new_features_dc = self._features_dc[selected_pts_mask].repeat(N, 1, 1)
+        new_features_rest = self._features_rest[selected_pts_mask].repeat(N, 1, 1)
+        new_occupancy = self._occupancy[selected_pts_mask].repeat(N, 1)
+        new_opacity = self._opacity[selected_pts_mask].repeat(N, 1)
+        new_transmissivity = self._transmissivity[selected_pts_mask].repeat(N, 1)
+
+        new_reflectance = self._reflectance[selected_pts_mask].repeat(N, 1)
+        new_roughness = self._roughness[selected_pts_mask].repeat(N, 1)
+
+        new_language_feature = self._language_feature[selected_pts_mask].repeat(N, 1)
+
+        self.last_update = torch.cat((self.last_update, self.last_update[selected_pts_mask].repeat(N, 1)), dim=0)
+
+        self.densification_postfix(new_xyz, new_features_dc, new_features_rest, new_occupancy, new_opacity, new_transmissivity, new_scaling, new_rotation, new_reflectance, new_roughness, new_language_feature)
+
+        prune_filter = torch.cat((selected_pts_mask, torch.zeros(N * selected_pts_mask.sum(), device='cuda', dtype=bool)))
+        self.prune_points(prune_filter)
+
+    def densify_and_clone(self, grads, grad_threshold, scene_extent):
+        # Extract points that satisfy the gradient condition
+        selected_pts_mask = torch.where(torch.norm(grads, dim=-1) >= grad_threshold, True, False)
+        selected_pts_mask = torch.logical_and(selected_pts_mask, torch.max(self.get_scaling, dim=1).values <= self.percent_dense * scene_extent)
+
+        new_xyz = self._xyz[selected_pts_mask]
+        new_features_dc = self._features_dc[selected_pts_mask]
+        new_features_rest = self._features_rest[selected_pts_mask]
+        new_occupancies = self._occupancy[selected_pts_mask]
+        new_opacity = self._opacity[selected_pts_mask]
+        new_transmissivity = self._transmissivity[selected_pts_mask]
+        new_scaling = self._scaling[selected_pts_mask]
+        new_rotation = self._rotation[selected_pts_mask]
+
+        new_reflectance = self._reflectance[selected_pts_mask]
+        new_roughness = self._roughness[selected_pts_mask]
+
+        new_language_feature = self._language_feature[selected_pts_mask]
+
+        self.last_update = torch.cat((self.last_update, self.last_update[selected_pts_mask]), dim=0)
+
+        self.densification_postfix(new_xyz, new_features_dc, new_features_rest, new_occupancies, new_opacity, new_transmissivity, new_scaling, new_rotation, new_reflectance, new_roughness, new_language_feature)
+
+    def densify_and_prune(self, max_grad, min_occupancy, extent, max_screen_size, last_reset_iter):
+        grads = self.xyz_gradient_accum / self.denom
+        grads[grads.isnan()] = 0.0
+
+        self.densify_and_clone(grads, max_grad, extent)
+        self.densify_and_split(grads, max_grad, extent)
+
+        prune_mask = (self.get_occupancy < min_occupancy).squeeze()
+        if max_screen_size:
+            big_points_vs = self.max_radii2D > max_screen_size
+            big_points_ws = self.get_scaling.max(dim=1).values > 0.1 * extent
+            prune_mask = torch.logical_or(torch.logical_or(prune_mask, big_points_vs), big_points_ws)
+        prune_mask = torch.logical_and(prune_mask, self.last_update.squeeze() > last_reset_iter)
+        self.prune_points(prune_mask)
+
         torch.cuda.empty_cache()
 
-    def _presence_name(self):
-        return 'opacity'
-
-    def reset_presence(self, ceiling=0.01):
-        """Clamp the presence to `ceiling` (3DGS opacity reset), so Gaussians that are not needed get pruned."""
-        name = self._presence_name()
-        value = torch.sigmoid(getattr(self, '_' + name))
-        self._replace_in_optimizer(inverse_sigmoid(torch.clamp_max(value, ceiling)), name)
-
-
-class InterfaceField(GaussianField):
-    """
-    G_I^0: 2D Gaussian disks with occupancy p (soft presence) and opacity o (given presence). The direct pass uses
-    p * o, as in RT-Splatting's 2DGS renderer. `factorized=False` is the ablation without the factorization: p = 1
-    for every disk and a single opacity plays both roles.
-    """
-
-    SCALE_DIM = 2
-    INIT_OPACITY = 0.5
-    INIT_OCCUPANCY = 0.1
-    INIT_SCALE_FACTOR = 0.1
-
-    def __init__(self, sh_degree, max_points=500_000, factorized=True):
-        self.factorized = factorized
-        self.PARAMS = GaussianField.PARAMS + (('occupancy',) if factorized else ())
-        super().__init__(sh_degree, max_points)
-
-    @property
-    def get_occupancy(self):
-        if not self.factorized:
-            return torch.ones_like(self._opacity)
-        return torch.sigmoid(self._occupancy)
-
-    @property
-    def get_effective_opacity(self):
-        """p * o: the opacity of the direct image B_t (Eq. 2)."""
-        return self.get_occupancy * self.get_opacity
-
-    @property
-    def get_presence(self):
-        return self.get_occupancy if self.factorized else self.get_opacity
-
-    def _presence_name(self):
-        return 'occupancy' if self.factorized else 'opacity'
-
-    def _initial_rotation(self, num_points):
-        return nn.functional.normalize(torch.randn((num_points, 4), device='cuda'), dim=-1)
-
-    def _initial_extra_params(self, num_points):
-        if not self.factorized:
-            return {}
-        return {'occupancy': inverse_sigmoid(self.INIT_OCCUPANCY * torch.ones((num_points, 1), device='cuda'))}
-
-    def _learning_rates(self, opt):
-        rates = super()._learning_rates(opt)
-        if self.factorized:
-            rates['occupancy'] = opt.occupancy_lr
-        return rates
-
-
-class ReflectionField(GaussianField):
-    """G_R^0: 3D Gaussian ellipsoids, independent of G_I; queried along the reflected rays (Sec. 3)."""
-
-    SCALE_DIM = 3
-    INIT_OPACITY = 0.1
-
-    def __init__(self, sh_degree, max_points=250_000):
-        super().__init__(sh_degree, max_points)
-
-
-def rotation_to_quaternion(matrix):
-    """(N, 3, 3) proper rotations -> (N, 4) unit quaternions (w, x, y, z), the convention of build_rotation."""
-    m = matrix
-    trace = m[:, 0, 0] + m[:, 1, 1] + m[:, 2, 2]
-    candidates = torch.stack([
-        torch.stack([1 + trace, m[:, 2, 1] - m[:, 1, 2], m[:, 0, 2] - m[:, 2, 0], m[:, 1, 0] - m[:, 0, 1]], -1),
-        torch.stack([m[:, 2, 1] - m[:, 1, 2], 1 + m[:, 0, 0] - m[:, 1, 1] - m[:, 2, 2], m[:, 0, 1] + m[:, 1, 0], m[:, 0, 2] + m[:, 2, 0]], -1),
-        torch.stack([m[:, 0, 2] - m[:, 2, 0], m[:, 0, 1] + m[:, 1, 0], 1 - m[:, 0, 0] + m[:, 1, 1] - m[:, 2, 2], m[:, 1, 2] + m[:, 2, 1]], -1),
-        torch.stack([m[:, 1, 0] - m[:, 0, 1], m[:, 0, 2] + m[:, 2, 0], m[:, 1, 2] + m[:, 2, 1], 1 - m[:, 0, 0] - m[:, 1, 1] + m[:, 2, 2]], -1),
-    ], 1)  # (N, 4 candidates, 4): the numerically best one has the largest norm
-    best = candidates.norm(dim=-1).argmax(1)
-    q = candidates[torch.arange(len(m), device=m.device), best]
-    return nn.functional.normalize(q, dim=-1)
-
-
-class HybridInterfaceField(InterfaceField):
-    """
-    Step 1 of docs/improvement_plan.md (2026-11-23): G_I as 3D Gaussians rendered by a 3DGS rasterizer (gsplat), with
-    the glass layer made of flattened Gaussians ("disks"). Every Gaussian has occupancy p and opacity o as before.
-
-    `flat` (an extra per-Gaussian value, never optimized) marks the glass-layer disks. A Gaussian is promoted once
-    (`promote_flat`), when its smallest scale is below `ratio` x its middle scale and it contributes to the glass map
-    (present, transparent, on the first surface inside a glass mask). Its axes are then permuted cyclically (a proper
-    rotation) so the smallest one is the third, and its third scale is held at `FLAT_THICKNESS` x its smaller in-plane
-    scale. Its normal is the third axis. Other Gaussians stay 3D; their normal is their shortest axis (PGSR / GOF
-    convention) and their `flatness` 1 - s_min / s_mid weights the surface loss.
-    """
-
-    SCALE_DIM = 3
-    FLAT_THICKNESS = 1e-3
-
-    def __init__(self, sh_degree, max_points=1_000_000, factorized=True):
-        super().__init__(sh_degree, max_points, factorized)
-        self.PARAMS = self.PARAMS + ('flat',)
-
-    def _initial_extra_params(self, num_points):
-        return {**super()._initial_extra_params(num_points), 'flat': torch.zeros((num_points, 1), device='cuda')}
-
-    def _learning_rates(self, opt):
-        return {**super()._learning_rates(opt), 'flat': 0.0}
-
-    @property
-    def is_flat(self):
-        return self._flat.detach()[:, 0] > 0.5
-
-    def effective_scales(self, scales):
-        """Scales with the third one of flat Gaussians held at FLAT_THICKNESS x the smaller in-plane scale."""
-        thin = self.FLAT_THICKNESS * scales[:, :2].min(-1).values
-        return torch.cat([scales[:, :2], torch.where(self.is_flat, thin, scales[:, 2])[:, None]], -1)
-
-    @property
-    def get_scaling(self):
-        return self.effective_scales(torch.exp(self._scaling))
-
-    @staticmethod
-    def normals_and_flatness(rotations, scales):
-        """World normals (N, 3) = the shortest axis of each Gaussian, and flatness 1 - s_min / s_mid in [0, 1]."""
-        axes = build_rotation(rotations)
-        ordered, index = scales.sort(dim=-1)
-        normal = axes.gather(2, index[:, None, :1].expand(-1, 3, 1))[..., 0]
-        return normal, (1 - ordered[:, 0] / ordered[:, 1].clamp_min(1e-12)).clamp(0, 1)
-
-    @torch.no_grad()
-    def promote_flat(self, candidates, ratio=0.1):
-        """
-        Promote Gaussians in `candidates` (N,) bool that are flat enough (s_min < ratio * s_mid) and not flat yet.
-        Returns the number promoted.
-        """
-        scales = torch.exp(self._scaling)
-        ordered, index = scales.sort(dim=-1)
-        chosen = candidates & ~self.is_flat & (ordered[:, 0] < ratio * ordered[:, 1])
-        if not chosen.any():
-            return 0
-        smallest = index[chosen, 0]
-        # Cyclic permutation (det +1) that moves the smallest axis to the third position.
-        orders = torch.tensor([[1, 2, 0], [2, 0, 1], [0, 1, 2]], device=scales.device)[smallest]
-        axes = build_rotation(self._rotation[chosen])
-        permuted_axes = axes.gather(2, orders[:, None, :].expand(-1, 3, 3))
-        self._rotation.data[chosen] = rotation_to_quaternion(permuted_axes)
-        self._scaling.data[chosen] = self._scaling.data[chosen].gather(1, orders)
-        self._flat.data[chosen] = 1.0
-        return int(chosen.sum())
-
-
-def interface_field(model_args):
-    """(field, scale dimension of its deformation) of a model: the Step 1 hybrid field, or 2D disks for models trained
-    before it (configs without `interface_primitive`)."""
-    factorized = not model_args.ablate_factorization
-    if getattr(model_args, 'interface_primitive', 'surfel') == 'hybrid':
-        return HybridInterfaceField(model_args.sh_degree, model_args.max_interface_points, factorized), 3
-    return InterfaceField(model_args.sh_degree, model_args.max_interface_points, factorized), 2
+    def add_densification_stats(self, viewspace_point_tensor, update_filter, iteration):
+        self.xyz_gradient_accum[update_filter] += torch.norm(viewspace_point_tensor.grad[update_filter], dim=-1, keepdim=True)
+        self.denom[update_filter] += 1
+        self.last_update[update_filter] = iteration

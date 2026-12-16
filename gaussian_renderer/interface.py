@@ -1,86 +1,120 @@
 """
-Rendering of the interface field G_I with the 2DGS rasterizer of `diff_surfel_anych` (Eq. 2).
+Phase I renderer: the interface field G_I through the real camera.
 
-Direct pass: disks rendered with the effective opacity p * o give the direct image B_t, its depth, the rendered
-normals N_t and the depth normals N_t^depth of Eq. (3a).
+The same disks are rasterized twice with the 2DGS rasterizer:
 
-Surface pass (optional): the same disks rendered with the occupancy p alone, carrying o as an extra channel. Where
-a disk is present (p high) but lets light through (o low), the surface pass is opaque while the direct pass is
-not; `glass_map = surface_alpha - sum_i w_i o_i = sum_i w_i (1 - o_i)` measures exactly that. Phase I uses it only
-for the glass-mask prior and for extracting the glass patches; it is never a blending mask (Sec. 1).
+    volume pass   opacities = p * o   ->  the direct image B_t (what is seen through the glass)
+    surface pass  opacities = p       ->  the interface geometry, glass included (depth, normal, glass map)
 """
 
 import math
 
 import torch
 import torch.nn.functional as F
+from diff_surfel_anych import GaussianRasterizationSettings, GaussianRasterizer
 
+from scene.deform_model import apply_deformation
+from scene.interface_model import InterfaceGaussianModel
 from utils.point_utils import depth_to_normal_sobel
 
 
-def _settings(view, sh_degree, debug):
-    from diff_surfel_anych import GaussianRasterizationSettings
+def make_rasterizer(viewpoint_camera, bg_color, active_sh_degree, scaling_modifier=1.0):
+    raster_settings = GaussianRasterizationSettings(
+        image_height=int(viewpoint_camera.image_height),
+        image_width=int(viewpoint_camera.image_width),
+        tanfovx=math.tan(viewpoint_camera.FoVx * 0.5),
+        tanfovy=math.tan(viewpoint_camera.FoVy * 0.5),
+        bg=bg_color,
+        scale_modifier=scaling_modifier,
+        viewmatrix=viewpoint_camera.world_view_transform,
+        projmatrix=viewpoint_camera.full_proj_transform,
+        sh_degree=active_sh_degree,
+        campos=viewpoint_camera.camera_center,
+        prefiltered=False,
+        debug=False,
+    )
+    return GaussianRasterizer(raster_settings=raster_settings)
 
-    return GaussianRasterizationSettings(
-        image_height=int(view.image_height), image_width=int(view.image_width),
-        tanfovx=math.tan(view.FoVx * 0.5), tanfovy=math.tan(view.FoVy * 0.5),
-        bg=torch.zeros(3, device='cuda'), scale_modifier=1.0,
-        viewmatrix=view.world_view_transform, projmatrix=view.full_proj_transform,
-        sh_degree=sh_degree, campos=view.camera_center, prefiltered=False, debug=debug)
 
-
-def _depth(maps, alpha, depth_ratio):
-    expected = torch.nan_to_num(maps[0:1] / alpha.clamp_min(1e-8), 0.0, 0.0)
-    return (1 - depth_ratio) * expected + depth_ratio * torch.nan_to_num(maps[5:6], 0.0, 0.0)
-
-
-def render_interface(view, field, deformation, pipe, surface=False, deforming=True, drop=None, deformed=None, time_offset=0.0):
+def unpack_allmap(allmap, viewpoint_camera, depth_ratio):
     """
-    Render G_I(t) through the real camera `view` at `view.time` (+ `time_offset`, the training-time noise). `drop`
-    (N,) bool removes those disks (used for the occluder pass of the first-hit test, utils/model_io.DirectPass);
-    `deformed` reuses (centers, rotations, scales) already computed for this time.
+    Split the rasterizer's geometry buffer.
 
-    Returns direct (3, H, W) linear RGB B_t, depth / alpha (1, H, W) of the direct pass, normal / depth_normal
-    (3, H, W) world-space N_t and N_t^depth, surface_valid (1, H, W) the pixels where both are defined, and for
-    densification viewspace_points, visibility_filter, radii. With `surface`: surface_alpha, surface_depth,
-    glass_map.
+    Returns alpha (1, H, W), depth (1, H, W), world-space normal (3, H, W), the normal implied by the depth map
+    (3, H, W, weighted by alpha) and the distortion map (1, H, W).
     """
-    from scene.gaussian_model import HybridInterfaceField
+    alpha = allmap[1:2]
 
-    if isinstance(field, HybridInterfaceField):  # Step 1: 3D Gaussians with a flattened glass layer, rendered by gsplat
-        from gaussian_renderer.interface_hybrid import render_interface_hybrid
+    normal = allmap[2:5]
+    normal = (normal.movedim(0, -1) @ (viewpoint_camera.world_view_transform[:3, :3].T)).movedim(-1, 0)
+    normal = F.normalize(normal, dim=0)
 
-        return render_interface_hybrid(view, field, deformation, pipe, surface, deforming, drop, deformed, time_offset)
-    from diff_surfel_anych import GaussianRasterizer
+    depth_median = torch.nan_to_num(allmap[5:6], 0, 0)
+    depth_expected = torch.nan_to_num(allmap[0:1] / alpha, 0, 0)
+    depth = depth_expected * (1 - depth_ratio) + depth_ratio * depth_median
 
-    centers, rotations, scales = deformed if deformed is not None else deformation(field, view.time, enabled=deforming, time_offset=time_offset)
-    screen = torch.zeros_like(centers, requires_grad=True) + 0
-    if screen.requires_grad:
-        screen.retain_grad()
-    rasterizer = GaussianRasterizer(_settings(view, field.active_sh_degree, pipe.debug))
+    depth_normal = depth_to_normal_sobel(viewpoint_camera, depth.movedim(0, -1)).movedim(-1, 0)
+    depth_normal = depth_normal * alpha.detach()
 
-    def rasterize(opacity, extras=None):
-        return rasterizer(means3D=centers, means2D=screen, shs=field.get_features, extras=extras, opacities=opacity,
-                          scales=scales, rotations=rotations, cov3D_precomp=None)
+    return alpha, depth, normal, depth_normal, allmap[6:7]
 
-    opacity = field.get_effective_opacity if drop is None else field.get_effective_opacity * (~drop)[:, None]
-    direct, _, radii, maps = rasterize(opacity)
-    alpha = maps[1:2]
-    depth = _depth(maps, alpha, pipe.depth_ratio)
-    # Camera-space normals to world space (row-vector convention: world_view_transform[:3, :3] is camera-to-world).
-    normal = F.normalize(maps[2:5].permute(1, 2, 0) @ view.world_view_transform[:3, :3].T, dim=-1).permute(2, 0, 1)
-    depth_normal = depth_to_normal_sobel(view, depth.permute(1, 2, 0)).permute(2, 0, 1)
-    # Omega_s of Eq. (3a): covered pixels whose 3 x 3 neighborhood is covered too (the depth normal uses it), with
-    # both normals defined.
-    covered = alpha.detach() > 0.1
-    valid = covered & (F.avg_pool2d(covered.float()[None], 3, stride=1, padding=1)[0] > 0.999)
-    valid &= (normal.detach().norm(dim=0, keepdim=True) > 0.5) & (depth_normal.detach().norm(dim=0, keepdim=True) > 0.5)
-    out = {'direct': direct, 'depth': depth, 'alpha': alpha, 'normal': normal, 'depth_normal': depth_normal, 'surface_valid': valid,
-           'viewspace_points': screen, 'visibility_filter': radii > 0, 'radii': radii}
-    if surface:
-        _, carried_opacity, surface_radii, surface_maps = rasterize(field.get_occupancy, field.get_opacity)
-        surface_alpha = surface_maps[1:2]
-        out.update(surface_alpha=surface_alpha, surface_depth=_depth(surface_maps, surface_alpha, pipe.depth_ratio),
-                   glass_map=(surface_alpha - carried_opacity[:1]).clamp(0, 1),
-                   radii=torch.max(radii, surface_radii), visibility_filter=(radii > 0) | (surface_radii > 0))
-    return out
+
+def render_interface(viewpoint_camera, pc: InterfaceGaussianModel, pipe, bg_color: torch.Tensor, offsets=None, scaling_modifier=1.0):
+    """
+    Render the interface field.
+
+    offsets: optional (d_xyz, d_rotation, d_scaling) from the interface deformation MLP at this camera's time;
+    None renders the canonical field. Occupancy and opacity are never deformed.
+    Background tensor (bg_color) must be on GPU!
+    """
+    # Zero tensor used to make pytorch return gradients of the 2D (screen-space) means
+    screenspace_points = torch.zeros_like(pc.get_xyz, dtype=pc.get_xyz.dtype, requires_grad=True, device='cuda') + 0
+    try:
+        screenspace_points.retain_grad()
+    except Exception:
+        pass
+
+    if offsets is None:
+        means3D, rotations, scales = pc.get_xyz, pc.get_rotation, pc.get_scaling
+    else:
+        means3D, rotations, scales = apply_deformation(pc.get_xyz, pc.get_rotation, pc._scaling, *offsets)
+
+    occupancy = pc.get_occupancy
+    opacity = pc.get_opacity
+    shs = pc.get_features
+
+    rasterizer = make_rasterizer(viewpoint_camera, bg_color, pc.active_sh_degree, scaling_modifier)
+
+    # Without the p * o factorization (ablation) a single opacity drives both passes.
+    volume_weight = occupancy * opacity if pc.factorized else opacity
+    surface_weight = occupancy if pc.factorized else opacity
+
+    # Volume pass: effective opacity p * o
+    direct, _, _, volume_allmap = rasterizer(means3D=means3D, means2D=screenspace_points, shs=shs, extras=None, opacities=volume_weight, scales=scales, rotations=rotations, cov3D_precomp=None)
+    volume_alpha, volume_depth, volume_normal, volume_depth_normal, volume_dist = unpack_allmap(volume_allmap, viewpoint_camera, pipe.depth_ratio)
+
+    # Surface pass: occupancy alone; the per-disk opacity is blended as an extra channel
+    surface_color, surface_extras, radii, surface_allmap = rasterizer(means3D=means3D, means2D=screenspace_points, shs=shs, extras=opacity, opacities=surface_weight, scales=scales, rotations=rotations, cov3D_precomp=None)
+    surface_alpha, surface_depth, surface_normal, surface_depth_normal, surface_dist = unpack_allmap(surface_allmap, viewpoint_camera, pipe.depth_ratio)
+    surface_opacity = surface_extras[0:1]
+
+    return {
+        'direct': direct,  # B_t
+        'volume_alpha': volume_alpha,
+        'volume_depth': volume_depth,
+        'volume_normal': volume_normal,
+        'volume_depth_normal': volume_depth_normal,
+        'volume_dist': volume_dist,
+        'surface_color': surface_color,
+        'surface_alpha': surface_alpha,
+        'surface_depth': surface_depth,
+        'surface_normal': surface_normal,
+        'surface_depth_normal': surface_depth_normal,
+        'surface_dist': surface_dist,
+        'surface_opacity': surface_opacity,
+        # Where the first surface is present but lets light through. Supervised by the glass mask M_t.
+        'glass_map': (1 - surface_opacity).clamp(0, 1),
+        'viewspace_points': screenspace_points,
+        'visibility_filter': radii > 0,
+        'radii': radii,
+    }

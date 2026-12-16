@@ -1,316 +1,276 @@
-"""
-Command-line settings of every VIGOR-GS step.
+#
+# Copyright (C) 2023, Inria
+# GRAPHDECO research group, https://team.inria.fr/graphdeco
+# All rights reserved.
+#
+# This software is free for non-commercial, research and evaluation use
+# under the terms of the LICENSE.md file.
+#
+# For inquiries contact  george.drettakis@inria.fr
 
-Each step script parses `ModelParams` and `PipelineParams` plus its own group, and writes what it used to
-`<model>/<step>/config.json`. `ModelParams` (the scene, resolution, field architecture and Phase I ablations) is
-also written to `<model>/config.json` by Phase I; later steps start from it and only change what is passed
-explicitly (`load_model_args`), so a Phase II run cannot silently use another scene or architecture.
-
-Loss weights follow the per-pixel normalization of the framework (docs/framework.pdf, "Reading the losses").
-Values that the framework does not fix are implementation choices, listed in docs/implementation_details.md.
-"""
-
-import json
 import os
 import sys
 from argparse import ArgumentParser, Namespace
 
 
-class ParamGroup:
-    def __init__(self, parser: ArgumentParser, name: str, sentinel: bool = False):
-        group = parser.add_argument_group(name)
-        self.names = []
-        for key, value in list(vars(self).items()):
-            if key == 'names':
-                continue
-            name = key.lstrip('_')
-            self.names.append(name)
-            flags = ['--' + name] + (['-' + name[0]] if key.startswith('_') else [])
-            kwargs = {'default': None if sentinel else value}
-            if isinstance(value, bool) and value:
-                # A switch that is on by default is turned off with --no_<name>.
-                group.add_argument('--no_' + name, dest=name, action='store_false', **kwargs)
-                continue
-            if isinstance(value, bool):
-                kwargs['action'] = 'store_true'
-            else:
-                kwargs['type'] = type(value)
-            group.add_argument(*flags, **kwargs)
+class GroupParams:
+    pass
 
-    def extract(self, args) -> Namespace:
-        values = {name: getattr(args, name) for name in self.names}
-        if values.get('source_path'):
-            values['source_path'] = os.path.abspath(values['source_path'])
-        return Namespace(**values)
+
+class ParamGroup:
+    def __init__(self, parser: ArgumentParser, name: str, fill_none=False):
+        group = parser.add_argument_group(name)
+        for key, value in vars(self).items():
+            shorthand = False
+            if key.startswith('_'):
+                shorthand = True
+                key = key[1:]
+            t = type(value)
+            value = value if not fill_none else None
+            if shorthand:
+                if t == bool:
+                    group.add_argument('--' + key, ('-' + key[0:1]), default=value, action='store_true')
+                elif t == list:
+                    group.add_argument('--' + key, ('-' + key[0:1]), default=value, nargs='+')
+                else:
+                    group.add_argument('--' + key, ('-' + key[0:1]), default=value, type=t)
+            else:
+                if t == bool:
+                    group.add_argument('--' + key, default=value, action='store_true')
+                elif t == list:
+                    group.add_argument('--' + key, ('-' + key[0:1]), default=value, nargs='+')
+                else:
+                    group.add_argument('--' + key, default=value, type=t)
+
+    def extract(self, args):
+        group = GroupParams()
+        for arg in vars(args).items():
+            if arg[0] in vars(self) or ('_' + arg[0]) in vars(self):
+                setattr(group, arg[0], arg[1])
+        # A cfg_args written before a parameter existed does not mention it: fall back to its default.
+        for key, value in vars(self).items():
+            name = key[1:] if key.startswith('_') else key
+            if not hasattr(group, name):
+                setattr(group, name, value)
+        return group
 
 
 class ModelParams(ParamGroup):
     def __init__(self, parser, sentinel=False):
+        self.sh_degree = 3
         self._source_path = ''
         self._model_path = ''
-        self._resolution = 1  # downsampling factor of the COLMAP images
-        self.data_device = 'cpu'  # where the uint8 images wait between iterations: cpu (host RAM) or cuda
-        self.clean_images = 'clean_image'  # clean targets, under <scene>/colmap/ (aligned) or <scene>/
-        self.init_points = 80000  # SfM points kept to initialize G_I (0 keeps all)
-        self.sh_degree = 3
-        self.seed = 0
-        # Deformation MLPs D_I and D_R (Eq. 1), canonical-space deformation of Yang et al. (their 8 x 256 network,
-        # 10 / 6 encoding frequencies, input re-injected halfway). Models trained before deform_skip existed load
-        # without the skip (scene/deformation.py).
+        self._images = 'images'
+        self._resolution = -1
+        self._white_background = False
+        self.data_device = 'cuda'  # per-view data on 'cuda', 'cpu' (pinned RAM) or 'auto' (GPU up to a budget), utils/memory_utils.py
+        self.data_vram_fraction = 0.35  # data_device='auto': share of the GPU memory the per-view data may take
+        self.eval = False
+
+        self.run_dim = 256
+        self.rand_init = False
+
+        self.env_scope_center = [0.0, 0.0, 0.0]
+        self.env_scope_radius = 0.0
+        self.xyz_axis = [0.0, 0.0, 0.0]
+
+        # VIGOR-GS scene layout (see readVigorSceneInfo)
+        self.clean_images = 'clean_image'  # root of the reflection-removed targets, absolute or relative to the scene
+        self.clean_fallback_original = False  # use the original image where a clean one is missing
+        self.linear_rgb = False  # convert targets from sRGB to linear RGB at load time
+
+        # Deformation MLP architecture (scene/deform_model.py), shared by both VIGOR-GS fields
         self.deform_depth = 8
         self.deform_width = 256
-        self.deform_xyz_freqs = 10
-        self.deform_time_freqs = 6
-        self.deform_skip = True
-        self.max_interface_points = 1000000
-        # Step 1: 'hybrid' = 3D Gaussians (gsplat) with a flattened glass layer; 'surfel' = 2D disks (models before Step 1).
-        self.interface_primitive = 'hybrid'
-        # Step 4: 'sweep' = Phase I fits the original images, then (Phase I-b) inside the glass a confidence blend of
-        # the image and the plane-sweep target, with a joint stage after Phase II; 'clean' = Phase I fits the
-        # reflection-removed images and stays frozen (models before Step 4). 'residual' (2026-11-29) = Phase I fits the
-        # original images only (no plane sweep, no static penalty: the Phase I of the no-separation ablation); Phase II
-        # adds G_R with a per-plane alpha gate (alpha_gate_init); the joint stage pulls B toward the plane-sweep
-        # transmission with a weight ramped from 0 to lambda_sep (0: never).
-        self.separation = 'sweep'
-        # Phase I ablations. They are part of the model, so they are stored with it and apply to every later step.
-        # no separation: one field fits the original images, no Phase II. With separation 'sweep' no clean images are
-        # read anyway; the flag then turns off the plane sweep of Phase I-b (the name dates from the 'clean' design).
-        self.ignore_clean_images = False
+        self.deform_xyz_multires = 10
+        self.deform_time_multires = 6
+
+        # Fresnel blend of VIGOR-GS (utils/fresnel.py)
+        self.eta_air = 1.0
+        self.eta_glass = 1.5
+        self.optical_correction = False  # learn the small reflectance correction h_psi on top of Schlick
+
+        # VIGOR-GS ablations. Each one removes a single design choice; they are saved in cfg_args and apply
+        # to every later step of the same model.
+        self.ignore_clean_images = False  # Phase I fits the original images even where clean ones exist
         self.ablate_factorization = False  # no occupancy: the interface has a single opacity (p = 1)
-        self.static_interface = False  # no D_I: G_I does not move over time
-        super().__init__(parser, 'Model', sentinel)
+        self.ablate_virtual_camera = False  # render the reflection field from the real camera
+        self.ablate_fresnel = False  # replace the Schlick weight by one learned constant
+        self.shared_reflection_field = False  # no separate G_R: the reflection is G_I seen from the virtual camera
+
+        super().__init__(parser, 'Loading Parameters', sentinel)
+
+    def extract(self, args):
+        g = super().extract(args)
+        g.source_path = os.path.abspath(g.source_path)
+        return g
 
 
 class PipelineParams(ParamGroup):
     def __init__(self, parser):
-        self.depth_ratio = 0.0  # 2DGS depth: 0 = expected depth, 1 = median depth
-        self.tile_size = 16  # reflected-ray renderer tiles
-        self.ray_cutoff = 3.5  # Mahalanobis radius of a reflection Gaussian
-        self.ray_epsilon = 0.0001  # offset of a reflected ray start from its glass hit, world units
-        self.max_tile_entries = 64000000  # (Gaussian, tile) pairs of one reflected-ray render; an error if exceeded
+        self.convert_SHs_python = False
+        self.compute_cov3D_python = False
+        self.depth_ratio = 0.0
         self.debug = False
-        super().__init__(parser, 'Rendering')
+        self.init_stage = False
+        super().__init__(parser, 'Pipeline Parameters')
+
+
+class OptimizationParams(ParamGroup):
+    def __init__(self, parser):
+        self.iterations = 61000
+        self.position_lr_init = 0.00016
+        self.position_lr_final = 0.0000016
+        self.position_lr_delay_mult = 0.01
+        self.position_lr_max_steps = 30000
+        self.feature_lr = 0.0025
+        self.occupancy_lr = 0.05
+        self.opacity_lr = 0.05
+        self.scaling_lr = 0.005
+        self.rotation_lr = 0.001
+
+        self.reflectance_lr = 0.005
+        self.roughness_lr = 0.002
+        self.transmissivity_lr = 0.01
+        self.feature_lr = 0.002
+        self.encoding_lr = 0.002
+        self.mlp_lr = 0.0005
+
+        self.percent_dense = 0.01
+        self.occupancy_cull = 0.05
+        self.lambda_dssim = 0.2
+        self.lambda_lpips = 0.01
+        self.lpips_loss_from_iter = 15000
+        self.dist_loss_weight = 0
+        self.dist_loss_from_iter = 0
+        self.norm_loss_weight = 0.05
+        self.norm_loss_from_iter = 0
+        self.occupancy_decay_weight = 0.001
+        self.mask_loss_weight = 0.01
+        self.mask_loss_from_iter = -1
+        self.transmissivity_loss_weight = 0.01
+        self.consistency_loss_weight = 0.000002
+        self.local_var_scale = 4
+
+        self.densification_interval = 100
+        self.occupancy_reset_interval = 3000
+        self.densify_from_iter = 500
+        self.densify_until_iter = 15_000
+        self.densify_grad_threshold = 0.0002
+
+        self.gsrgb_loss = False
+        self.init_until_iter = 0
+        self.alpha_until_iter = -1
+        super().__init__(parser, 'Optimization Parameters')
 
 
 class InterfaceOptimizationParams(ParamGroup):
-    """Phase I: Eq. (3)-(4)."""
+    """Phase I of VIGOR-GS: the interface field G_I and its deformation MLP (train_interface.py)."""
 
     def __init__(self, parser):
-        self.iterations = 30000
+        self.iterations = 30_000
         self.position_lr_init = 0.00016
         self.position_lr_final = 0.0000016
         self.position_lr_delay_mult = 0.01
-        self.position_lr_max_steps = 30000
+        self.position_lr_max_steps = 30_000
         self.feature_lr = 0.0025
-        self.occupancy_lr = 0.025
-        self.opacity_lr = 0.025
+        self.occupancy_lr = 0.05
+        self.opacity_lr = 0.05
         self.scaling_lr = 0.005
         self.rotation_lr = 0.001
-        self.deform_lr = 0.00016
+
+        # L_I = L_rgb(B_t, I_clean) + lambda_s * L_surf + mask and occupancy terms
+        self.lambda_dssim = 0.2  # 0 gives the plain L1 of the framework document
+        self.norm_loss_weight = 0.05  # L_surf: normal consistency of the surface pass
+        self.norm_loss_from_iter = 700
+        self.dist_loss_weight = 0.0  # L_surf: depth distortion of the volume pass
+        self.dist_loss_from_iter = 0
+        self.mask_loss_weight = 0.01  # BCE between the rendered glass map and the glass mask M_t
+        self.occupancy_decay_weight = 0.001
+        self.reg_from_iter = 700  # the mask and occupancy terms start here, once a coarse scene exists
+
         self.percent_dense = 0.01
-        self.lambda_surface = 0.05  # lambda_s of Eq. (3)
-        self.surface_from_iter = 1000
-        self.lambda_glass = 0.05  # glass-mask prior (not in Eq. 3): lets Phase I geometry carry the glass patches
-        self.lambda_dssim = 0.2  # D-SSIM weight, as 3DGS / RT-Splatting; 0 gives the plain L1 of Eq. (3)
-        self.loss_space = 'srgb'  # image losses on sRGB-encoded renders (the metrics' space); 'linear' = literal Eq. (3)
-        self.warm_up = 3000  # iterations before D_I is used (canonical field first), as Yang et al.
-        self.time_noise = 0.1  # std of the noise added to t, in frame intervals (Yang et al.); 0 disables it
-        self.time_noise_until = 20000  # the noise decays linearly to 0 at this iteration
-        self.densify_from_iter = 500
-        # 20000 (2026-11-23, was 15000): densification and glass-layer promotion continue 5k iterations into Phase I-b,
-        # so the interface can add Gaussians for the transmission the plane-sweep target reveals (Phase I-a ends at 15k).
-        self.densify_until_iter = 20000
+        self.occupancy_cull = 0.05
         self.densification_interval = 100
+        self.occupancy_reset_interval = 3000
+        self.densify_from_iter = 500
+        self.densify_until_iter = 15_000
         self.densify_grad_threshold = 0.0002
-        self.min_presence = 0.005  # prune disks whose occupancy falls below this
-        self.presence_reset_interval = 3000  # clamp the occupancy to 0.01 (2DGS/3DGS opacity reset); 0 disables it
-        self.max_screen_size = 20  # pixels; after the first reset, larger disks are pruned
-        # Step 1 hybrid field: every flat_interval iterations (from surface_from_iter while densifying), Gaussians that
-        # contribute to the glass map in flat_views sampled views and whose smallest scale < flat_ratio x the middle
-        # one become glass-layer disks.
-        self.flat_interval = 500
-        # Step 4 (separation 'sweep'): Phase I-a runs sweep_at x iterations on the original images, then glass
-        # extraction and the plane sweep; Phase I-b continues with the sweep and lambda_static x mean |delta mu| / extent
-        # for Gaussians behind a glass support (the transmission is static).
-        self.sweep_at = 0.5
-        self.lambda_static = 1.0
-        self.flat_views = 4
-        self.flat_ratio = 0.1
-        self.test_interval = 5000
-        self.checkpoint_interval = 5000
-        self.report_interval = 100
-        super().__init__(parser, 'Phase I optimization')
 
-
-class GlassParams(ParamGroup):
-    """The fixed glass patches P = {(n_k, d_k, S_k)} of Sec. 1 and the first-hit rule of Eq. (9); stored in glass_geometry.json."""
-
-    def __init__(self, parser):
-        self.glass_geometry = ''  # known patches (JSON); empty = extract them from the Phase I geometry
-        self.max_patches = 8  # upper bound on K, the number of glass planes (each with a voted support; Step 3)
-        # Step 3 extraction (utils/patch_extraction.py).
-        self.support_views = 36  # training views used for votes, samples and the quality check
-        self.static_vote = 0.5  # static glass: the surface point lands in the neighbours' masks this often
-        self.frame_ring = True  # also fit planes to Phase I depth on a ring just outside the mask (frames)
-        self.ring_inner = 2  # ring, pixels from the mask boundary
-        self.ring_outer = 6
-        self.support_vote = 0.5  # a support cell is glass in at least this share of the views that see it
-        self.support_min_views = 2
-        self.support_band = 0.05  # soft-gating band around a support, fraction of its size
-        self.plane_min_gain = 0.02  # a plane must add this share of the static glass pixels
-        self.plane_merge_angle = 3.0  # degrees: closer planes are merged ...
-        self.plane_merge_offset = 0.01  # ... when also closer than this fraction of the scene extent
-        # Glass surface 'on the plane' within vote_max RANSAC thresholds (default, "v5"); with vote_spread > 0 instead
-        # within vote_spread x the robust depth spread of the plane's inliers, at most vote_max thresholds.
-        self.vote_spread = 0.0
-        self.vote_max = 10.0
-        self.plane_min_consistency = 0.0  # > 0: reject planes where fewer masked support pixels have the glass surface on them
-        self.plane_threshold = 0.01  # RANSAC inlier distance, fraction of the scene extent
-        self.plane_min_inliers = 100
-        self.plane_max_points = 12000  # surface samples used by RANSAC
-        self.plane_min_coverage = 0.5  # refuse patches that miss more than half of the annotated glass
-        self.plane_min_precision = 0.5  # or that put glass where the annotation has none
-        # First visible hit (Eq. 9): a glass hit is dropped when the frozen direct pass is opaque there (alpha at
-        # least occlusion_alpha) and its depth is in front of the glass by more than occlusion_tolerance (relative).
-        self.occlusion_tolerance = 0.02
-        self.occlusion_alpha = 0.5
-        self.ablate_occlusion = False  # literal Eq. (9): only the patches decide
-        super().__init__(parser, 'Glass patches')
-
-
-class SweepParams(ParamGroup):
-    """Step 4a plane sweep (sweep.py, utils/parallax.py)."""
-
-    def __init__(self, parser):
-        self.sweep_hypotheses = 64  # depths, uniform in inverse depth from the glass plane to sweep_far
-        self.sweep_far = 20.0  # x scene extent
-        self.sweep_offsets = '2,4,6,8'  # neighbouring training frames at +- these offsets
-        self.sweep_percentile = 0.2  # the low-percentile composite (target and NCC reference)
-        self.sweep_window = 7  # NCC window, pixels
-        super().__init__(parser, 'Plane sweep')
-
-
-class ReflectionParams(ParamGroup):
-    """Phase II model: Sec. 3 (rays, virtual camera, Fresnel weight) and its ablations."""
-
-    def __init__(self, parser):
-        self.max_reflection_points = 500000
-        self.reflection_init_points = 50000
-        self.eta_air = 1.0
-        self.eta_glass = 1.5
-        self.pure_fresnel = False  # h_psi = 0 (Eq. 11 without the learned correction)
-        self.optical_bound = 0.0  # > 0 bounds h_psi to +-bound with tanh; 0 = unbounded, as in Eq. (11)
-        # 'raster': gsplat renders the field mirrored across each glass plane with the real camera (exact for planar
-        # glass, no tile budget); 'rays': the per-pixel reflected-ray kernel. The pinhole ablation always uses rays.
-        self.reflection_renderer = 'raster'
-        # Step 3: alpha = w * sigmoid(logit F_k + h_psi) ('sigmoid') or Eq. (11)'s clip(F + h_psi) ('clip'); F0 learnable
-        # per glass plane, initialised at the two-surface pane value (--no_learn_f0 keeps the fixed Schlick F0).
-        self.alpha_form = 'sigmoid'
-        self.learn_f0 = True
-        # Residual separation: alpha x s_k, a learnable gate per glass plane starting here. < 0: 0.5 for separation
-        # 'residual', no gate otherwise; 0: no gate. Needs learn_f0 (the gate lives in the F0 module).
-        self.alpha_gate_init = -1.0
-        # Ablations of Phase II.
-        self.ablate_virtual_camera = False  # G_R is queried along the unreflected real rays
-        self.pinhole_virtual_camera = False  # rays start at the Eq. (9b) pose c_v instead of each glass hit
-        self.ablate_fresnel = False  # alpha is one learned constant on the glass instead of F(theta) + h_psi
-        self.static_reflection = False  # no D_R: G_R does not move over time
-        super().__init__(parser, 'Phase II model')
+        # Interface deformation MLP D_phi_I
+        self.warm_up = 3000  # iterations trained as a static field before the deformation is switched on
+        self.deform_lr_max_steps = 40_000
+        self.time_noise_scale = 0.1  # timestamp jitter, in frame intervals, annealed to 0 (0 disables it)
+        self.time_noise_until_iter = 20_000
+        self.lambda_deform_reg = 0.0  # penalty on |d_xyz|, to keep the interface (and the glass) stable
+        super().__init__(parser, 'Interface Optimization Parameters')
 
 
 class ReflectionOptimizationParams(ParamGroup):
-    """Phase II: Eq. (7)-(8)."""
+    """Phase II of VIGOR-GS: the reflection field G_R and its deformation MLP (train_reflection.py)."""
 
     def __init__(self, parser):
-        self.iterations = 30000
+        self.iterations = 30_000
         self.position_lr_init = 0.00016
         self.position_lr_final = 0.0000016
         self.position_lr_delay_mult = 0.01
-        self.position_lr_max_steps = 30000
+        self.position_lr_max_steps = 30_000
         self.feature_lr = 0.0025
-        self.opacity_lr = 0.025
+        self.opacity_lr = 0.05
         self.scaling_lr = 0.005
         self.rotation_lr = 0.001
-        self.deform_lr = 0.00016
+
+        # L_R = L_rgb(I_hat_t, I_t) + lambda_m * L_motion + lambda_o * L_opt
+        self.lambda_dssim = 0.2  # 0 gives the plain L1 of the framework document
+        self.lambda_motion = 0.01  # L_motion: mean |d_xyz| of the reflection deformation
+        self.lambda_opt = 0.01  # L_opt: mean h_psi^2, only with --optical_correction
         self.optical_lr = 0.001
+        self.gt_glass_mask = False  # gate alpha with the ground-truth glass mask instead of the rendered glass map
+
+        # G_R has no SfM points: it starts from random points on the camera side of the glass
+        self.refl_init_points = 100_000
+        self.refl_init_radius_scale = 3.0  # radius of the initial ball, in units of the camera extent
+        self.refl_init_color = 0.5
+
         self.percent_dense = 0.01
-        self.lambda_motion = 0.1  # lambda_m of Eq. (7)
-        self.lambda_optical = 0.01  # lambda_o of Eq. (7)
-        self.lambda_dssim = 0.2
-        self.loss_space = 'srgb'  # as in Phase I
-        self.warm_up = 1000  # iterations before D_R is used
-        self.time_noise = 0.1
-        self.time_noise_until = 20000
-        self.densify_from_iter = 500
-        self.densify_until_iter = 15000
+        self.min_opacity = 0.005
         self.densification_interval = 100
-        self.densify_grad_threshold = 0.00002  # on 3D position gradients x scene extent (both reflection renderers)
-        self.min_presence = 0.005
-        self.presence_reset_interval = 3000
-        self.cache_views = 32  # frozen direct renders kept in host RAM
-        # Step 4b joint stage (separation 'sweep'): joint_fraction x iterations more, B, G_R, D_I, D_R and alpha
-        # together; B's gradient on the glass scaled by 1 - w (1 - s), s ramping from joint_gate to 1.
-        self.joint_fraction = 0.3
-        self.joint_gate = 0.1
-        self.gate_lr = 0.01  # the per-plane alpha gate (residual separation); 10x optical_lr so it can open or close in a few hundred steps
-        # Residual separation, joint stage: lambda_sep(t) (1 - c) |B - T~| on the glass (T~, c: the plane sweep of the
-        # final Phase I), lambda_sep(t) ramping linearly from 0 to lambda_sep; 1 = the strength of Phase I-b's sweep
-        # term in the 'sweep' design. The static-transmission penalty ramps with it (lambda_static x lambda_sep(t)).
-        # 0: neither (B may keep the reflection).
-        self.lambda_sep = 0.0
-        self.test_interval = 5000
-        self.checkpoint_interval = 5000
-        self.report_interval = 100
-        super().__init__(parser, 'Phase II optimization')
+        self.opacity_reset_interval = 3000
+        self.densify_from_iter = 500
+        self.densify_until_iter = 15_000
+        self.densify_grad_threshold = 0.0002
+
+        # Reflection deformation MLP D_phi_R
+        self.warm_up = 3000
+        self.deform_lr_max_steps = 40_000
+        self.time_noise_scale = 0.1
+        self.time_noise_until_iter = 20_000
+        super().__init__(parser, 'Reflection Optimization Parameters')
 
 
-MODEL_CONFIG = 'config.json'
-
-
-def save_config(path, *namespaces):
-    values = {}
-    for namespace in namespaces:
-        values.update(vars(namespace))
-    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
-    with open(path, 'w') as f:
-        json.dump(values, f, indent=2)
-
-
-ARCHITECTURE = ('sh_degree', 'deform_depth', 'deform_width', 'deform_xyz_freqs', 'deform_time_freqs', 'deform_skip', 'interface_primitive',
-                'separation', 'ignore_clean_images', 'ablate_factorization', 'static_interface')
-# What a setting meant in configs saved before it existed (Step 0: no skip; Step 1: 2D disks; Step 4: clean images).
-LEGACY_DEFAULTS = {'deform_skip': False, 'interface_primitive': 'surfel', 'separation': 'clean'}
-
-
-def saved_architecture(model_path):
-    """{name: value} of the architecture settings of a trained model (legacy meanings for missing ones), or None."""
-    path = os.path.join(model_path, MODEL_CONFIG)
-    if not os.path.exists(path):
-        return None
-    with open(path) as f:
-        saved = json.load(f)
-    return {k: saved.get(k, LEGACY_DEFAULTS.get(k)) for k in ARCHITECTURE if k in saved or k in LEGACY_DEFAULTS}
-
-
-def load_model_args(model_args: Namespace) -> Namespace:
+def get_combined_args(parser: ArgumentParser, cfg_subdir: str = ''):
     """
-    The `ModelParams` saved by Phase I, updated with the values given on this command line (a `ModelParams`
-    parsed with `sentinel=True` holds None for everything not given).
+    Command-line arguments merged over the cfg_args saved at training time.
+
+    cfg_subdir: folder below the model path that holds cfg_args (VIGOR-GS keeps one per phase, e.g. 'interface').
     """
-    path = os.path.join(model_args.model_path, MODEL_CONFIG)
-    if not os.path.exists(path):
-        raise FileNotFoundError(f'{path} not found: train Phase I first (train_interface.py -m {model_args.model_path})')
-    with open(path) as f:
-        saved = json.load(f)
-    given = {k: v for k, v in vars(model_args).items() if v is not None and k != 'model_path'}
-    architecture = ARCHITECTURE
-    changed = [k for k in architecture if k in given and given[k] != saved.get(k) and not (isinstance(given[k], bool) and not given[k])]
-    if changed:
-        raise ValueError(f'{", ".join(changed)} belong to the trained Phase I model ({path}) and cannot change in a later step')
-    saved.update({k: v for k, v in given.items() if not (isinstance(v, bool) and not v)})
-    saved['model_path'] = model_args.model_path
-    return Namespace(**saved)
+    cmdlne_string = sys.argv[1:]
+    cfgfile_string = 'Namespace()'
+    args_cmdline = parser.parse_args(cmdlne_string)
 
+    try:
+        cfgfilepath = os.path.join(args_cmdline.model_path, cfg_subdir, 'cfg_args')
+        print('Looking for config file in', cfgfilepath)
+        with open(cfgfilepath) as cfg_file:
+            print('Config file found: {}'.format(cfgfilepath))
+            cfgfile_string = cfg_file.read()
+    except TypeError:
+        print('Config file not found at')
+        pass
+    args_cfgfile = eval(cfgfile_string)
 
-def command_line():
-    return ' '.join(sys.argv)
+    merged_dict = vars(args_cfgfile).copy()
+    for k, v in vars(args_cmdline).items():
+        if v != None:
+            merged_dict[k] = v
+    return Namespace(**merged_dict)

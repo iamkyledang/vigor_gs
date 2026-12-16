@@ -7,18 +7,4 @@ build
 *.egg-info
 data
 screenshots
-.conda/
-*.so
-
-# local-only: machine/lab access, caches, backups, large frame dumps
-.cache/
-lab_gpu/
-backup/
-report/glint_frames/
-paper/*.zip
-paper/main.aux
-paper/main.log
-paper/main.fls
-paper/main.fdb_latexmk
-paper/main.blg
-paper/main.out
+.pytest_cache

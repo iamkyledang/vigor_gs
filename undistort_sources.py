@@ -29,7 +29,7 @@ import numpy as np
 from PIL import Image
 
 from scene.colmap_loader import read_extrinsics_binary, read_intrinsics_binary
-from scene.dataset_readers import find_clean_image
+from scene.dataset_readers import _find_clean_image
 from utils.undistort_utils import MODELS, build_remap, fit_distortion, local_shifts, match_points, psnr, warp
 
 
@@ -129,7 +129,7 @@ def main():
             frame, stem = frames[name], os.path.splitext(name)[0]
             if frame.get('source_mask') and os.path.exists(os.path.join(scene, frame['source_mask'])):
                 jobs.append((name, 'mask', os.path.join(scene, frame['source_mask']), os.path.join(out, 'colmap', 'masks', stem + '.png')))
-            clean = find_clean_image(clean_root, frame, split_of[name], stem) if os.path.isdir(clean_root) else None
+            clean = _find_clean_image(clean_root, frame, split_of[name], stem) if os.path.isdir(clean_root) else None
             if clean is not None:
                 rel = os.path.splitext(os.path.relpath(clean, clean_root))[0] + '.png'
                 jobs.append((name, 'clean', clean, os.path.join(out, 'colmap', args.clean_images, rel)))

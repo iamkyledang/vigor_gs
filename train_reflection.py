@@ -1,265 +1,282 @@
 """
-VIGOR-GS Phase II: fit the reflection field G_R = {G_R^0, phi_R} (and h_psi) with G_I and the glass fixed (Eq. 5-8).
+VIGOR-GS Phase II: dynamic reflection reconstruction.
 
-    R_t = R_3D^refl(G_R(t), C_t, P; V_dyn)                                  Eq. (5), gaussian_renderer/reflection.py
-    I_hat_t = (1 - alpha_t) B_t + alpha_t R_t                               Eq. (6), alpha of Eq. (11)
-    L_R = (1/|Omega|) sum_u ||I_hat_t(u) - I_t(u)||_1 + lambda_m L_motion + lambda_o L_opt    Eq. (7), (7b), (7c)
+Everything from Phase I is frozen: the interface field G_I, its deformation MLP D_phi_I and the glass plane Pi*.
+The reflection field G_R (3D Gaussians), its deformation MLP D_phi_R and, optionally, the reflectance correction
+h_psi are fitted to the original images:
 
-B_t comes from the frozen Phase I field (cached, utils/model_io.DirectPass); every parameter of G_I, D_I and the
-patches stays fixed. L_motion compares the predicted and observed change between a frame and the previous frame of
-the same sequence and camera (both predictions get gradients). G_R starts as points sampled along the training
-rays, colored by the residual the reflection has to explain.
+    R_t   = R_3D(D_phi_R(G_R, t), V(C_t, Pi*))                       reflection through the virtual camera
+    I_hat = (1 - alpha_t) B_t + alpha_t R_t                          alpha_t: Fresnel weight on the glass
+    L_R   = L_rgb(I_hat_t, I_t) + lambda_m * L_motion + lambda_o * L_opt
 
-    python train_reflection.py -m <model> [--pure_fresnel] [--ablate_virtual_camera] ...
+Reads <model_path>/interface and <model_path>/glass_plane.json, writes <model_path>/reflection.
 
-Needs <model>/interface/ (train_interface.py) and an accepted <model>/glass_geometry.json (extract_glass.py).
-Writes <model>/reflection/{config.json, latest.pth, training.jsonl, point_cloud.ply}.
+    python train_reflection.py -m output/<scene>
+
+Ablations (model parameters, see arguments/__init__.py): --ablate_virtual_camera, --ablate_fresnel and
+--shared_reflection_field, which has no G_R at all and renders the frozen interface through the virtual camera.
 """
 
 import os
-import sys
 from argparse import ArgumentParser, Namespace
 
 import numpy as np
 import torch
 from tqdm import tqdm
 
-from arguments import ModelParams, PipelineParams, ReflectionOptimizationParams, ReflectionParams, load_model_args, save_config
-from gaussian_renderer.composition import (alpha_gate_value, blend_parameter_groups, build_blend, ray_mode, reflection_renderer, render_composite,
-                                           schlick)
-from gaussian_renderer.reflection import ray_bundle
-from scene import Scene
-from scene.deformation import Deformation, time_noise_offset
-from scene.gaussian_model import ReflectionField
-from utils.checkpoint_utils import load_checkpoint, restore_phase, restore_rng_state, save_checkpoint
-from utils.color_utils import linear2srgb
-from utils.glass_geometry import first_hit
-from utils.image_utils import masked_psnr
-from utils.losses import dssim, in_loss_space, motion_loss, optical_loss, pixel_l1
-from utils.model_io import direct_pass_for, load_glass, load_interface, occlusion_settings
-from utils.run_utils import TrainingLog, ViewSampler, phase_dir, seed_everything
+from arguments import ModelParams, PipelineParams, ReflectionOptimizationParams, get_combined_args
+from gaussian_renderer.vigor import render_composite, render_direct
+from scene.deform_model import DeformModel
+from scene.reflection_model import ReflectionGaussianModel
+from train_interface import time_noise_std
+from utils.fresnel import BlendModel, optical_loss
+from utils.general_utils import safe_state
+from utils.image_utils import psnr
+from utils.loss_utils import l1_loss, ssim
+from utils.memory_utils import get_placer
+from utils.plane_utils import load_plane
+from utils.vigor_utils import INTERFACE_DIR, PLANE_FILE, REFLECTION_DIR, load_interface, save_reflection
 
-PHASE = 'reflection'
+try:
+    from torch.utils.tensorboard import SummaryWriter
 
-
-def previous_frames(cameras):
-    """{uid: previous camera of the same sequence and sensor in time order, or None} for L_motion."""
-    groups = {}
-    for cam in cameras:
-        groups.setdefault((cam.sequence, cam.sensor_id, cam.image_width, cam.image_height), []).append(cam)
-    previous = {}
-    for views in groups.values():
-        views.sort(key=lambda c: c.time)
-        for i, cam in enumerate(views):
-            previous[cam.uid] = views[i - 1] if i > 0 and views[i - 1].time < cam.time else None
-    return previous
+    TENSORBOARD_FOUND = True
+except ImportError:
+    TENSORBOARD_FOUND = False
 
 
-def build_reflection(model_args, params, scene, planes=1):
-    """G_R, D_R and the blend modules (optical h_psi, constant reflectance ablation, learnable F0 per plane), on the GPU."""
-    field = ReflectionField(model_args.sh_degree, params.max_reflection_points)
-    deformation = Deformation(3, model_args, scene.center, scene.extent, static=params.static_reflection).cuda()
-    blend = [module.cuda() if module is not None else None for module in build_blend(params, scene.center, scene.extent, planes)]
-    return (field, deformation, *blend)
-
-
-@torch.no_grad()
-def initialize_reflection(field, scene, direct_pass, patches, settings, params, pipe):
-    """
-    Points along the rays of the reflection render of sampled training views, at 0.1-3.1 scene extents from the
-    glass, colored (target - (1 - F) B) / F: the radiance that would explain the residual on its own.
-    """
-    views = scene.getTrainCameras()[::max(1, len(scene.getTrainCameras()) // 12)]
-    per_view = int(np.ceil(params.reflection_init_points / len(views)))
-    positions, colors = [], []
-    for cam in views:
-        direct = direct_pass(cam)
-        geometry = first_hit(cam, patches, pipe.ray_epsilon, occlusion_settings(settings, direct), direct.get('glass_map'))
-        bundle = ray_bundle(cam, geometry, patches, ray_mode(params), pipe.ray_epsilon)
-        candidates = (geometry['visible'] & cam.valid_mask[0]).flatten().nonzero().flatten()
-        if not len(candidates):
-            continue
-        take = candidates[torch.randint(len(candidates), (per_view,), device='cuda')]
-        distance = scene.extent * (0.1 + 3.0 * torch.rand(len(take), 1, device='cuda'))
-        positions.append(bundle['origins'].reshape(-1, 3)[take] + distance * bundle['directions'].reshape(-1, 3)[take])
-        target = cam.original_linear.permute(1, 2, 0).reshape(-1, 3)[take]
-        base = direct['direct'].permute(1, 2, 0).reshape(-1, 3)[take]
-        weight = schlick(geometry['cosine'].flatten()[take, None], params.eta_air, params.eta_glass).clamp_min(0.01)
-        colors.append(((target - (1 - weight) * base) / weight).clamp(0, 20))
-    if not positions:
-        raise RuntimeError('No training ray meets the glass patches: check glass_geometry.json and glass_preview/')
-    field.create_from_points(torch.cat(positions)[:params.reflection_init_points], torch.cat(colors)[:params.reflection_init_points], scene.extent)
-
-
-def _target(cam, space):
-    return cam.original_srgb if space == 'srgb' else cam.original_linear
-
-
-def reflection_losses(out, cam, opt, previous=None, previous_cam=None, learned_correction=True):
-    """
-    The terms of L_R for one view (already weighted). `previous`: the render of the previous frame, if any. The blend
-    itself is linear (Eq. 6); the image terms compare it in opt.loss_space.
-    """
-    valid = cam.valid_mask
-    target = _target(cam, opt.loss_space)
-    prediction = in_loss_space(out['composite'], opt.loss_space)
-    losses = {'rgb': pixel_l1(prediction, target, valid)}
-    if opt.lambda_dssim > 0:
-        losses['dssim'] = opt.lambda_dssim * dssim(prediction, target)
-    if previous is not None:
-        losses['motion'] = opt.lambda_motion * motion_loss(prediction, in_loss_space(previous['composite'], opt.loss_space), target,
-                                                           _target(previous_cam, opt.loss_space), valid & previous_cam.valid_mask)
-    if opt.lambda_optical > 0 and learned_correction:
-        losses['optical'] = opt.lambda_optical * optical_loss(out['h'], valid)
+def reflection_losses(out, viewpoint_cam, opt, offsets=None):
+    """The terms of L_R for one view, as a dict of scalar tensors."""
+    gt_image = viewpoint_cam.original_image[:3].cuda()
+    prediction = out['composite']
+    losses = {'rgb': (1.0 - opt.lambda_dssim) * l1_loss(prediction, gt_image) + opt.lambda_dssim * (1.0 - ssim(prediction, gt_image))}
+    if offsets is not None and opt.lambda_motion > 0:
+        losses['motion'] = opt.lambda_motion * offsets[0].abs().mean()
+    if out['h'] is not None and opt.lambda_opt > 0:
+        losses['opt'] = opt.lambda_opt * optical_loss(out['h'])
     return losses
 
 
+class DirectCache:
+    """
+    The frozen interface's direct image B_t and glass map for each training view, rendered once.
+
+    Phase I never changes during Phase II, so there is no reason to rasterize it again every iteration. The cache goes
+    through the cameras' placer (utils/memory_utils.py), so with --data_device auto it shares their VRAM budget and
+    whatever does not fit waits in pinned host RAM.
+    """
+
+    def __init__(self, cameras, interface, interface_deform, pipe, background, use_gt_mask=False):
+        self.entries = {}
+        for cam in tqdm(cameras, desc='Rendering the frozen interface'):
+            out = render_direct(cam, interface, interface_deform, pipe, background)
+            glass_map = cam.gt_transparent_mask.float() if use_gt_mask else out['glass_map']
+            placer = self._placer(cam)
+            self.entries[cam.uid] = (placer.place(out['direct'].detach()), placer.place(glass_map.detach()))
+        if cameras:
+            print('[ INFO ] with the cache of direct images,', self._placer(cameras[0]).summary())
+
+    @staticmethod
+    def _placer(cam):
+        """A scene camera's placer; bare cameras (e.g. MiniCam in tests) fall back to their data_device."""
+        return getattr(cam, 'placer', None) or get_placer(getattr(cam, 'data_device', 'cuda'))
+
+    def __call__(self, cam):
+        direct, glass_map = self.entries[cam.uid]
+        return direct.cuda(), glass_map.cuda()
+
+
 @torch.no_grad()
-def evaluate_composite(cameras, render):
+def evaluate_composite(cameras, interface, interface_deform, reflection, reflection_deform, pipe, background, normal, offset, blend, use_gt_mask=False, use_virtual_camera=True):
     """
-    Mean PSNR (sRGB, valid pixels: the space of metrics.py) of the composite and of the direct image alone against
-    the original, over the whole image and over the annotated glass. Their difference is what the reflection explains.
+    Mean PSNR against the original images of the composite and of the direct image alone, over the whole image
+    and over the glass region. The gap between the two is what the reflection explains.
     """
-    scores = {'psnr': [], 'psnr_direct': [], 'glass_psnr': [], 'glass_psnr_direct': []}
+    stats = {'psnr': [], 'psnr_direct': [], 'glass_psnr': [], 'glass_psnr_direct': []}
     for cam in cameras:
-        out = render(cam)
-        target, valid, glass = cam.original_srgb, cam.valid_mask, cam.glass_mask & cam.valid_mask
-        for suffix, image in (('', out['composite']), ('_direct', out['direct'])):
-            image = linear2srgb(image)
-            scores['psnr' + suffix].append(masked_psnr(image, target, valid))
-            value = masked_psnr(image, target, glass)
-            if value is not None:
-                scores['glass_psnr' + suffix].append(value)
-    return {k: float(np.mean(v)) if v else None for k, v in scores.items()}
+        direct_out = render_direct(cam, interface, interface_deform, pipe, background)
+        glass_map = cam.gt_transparent_mask.cuda().float() if use_gt_mask else direct_out['glass_map']
+        offsets = reflection_deform.step(reflection.get_xyz, cam.time)
+        out = render_composite(cam, direct_out['direct'], glass_map, reflection, pipe, normal, offset, reflection_offsets=offsets, blend=blend, use_virtual_camera=use_virtual_camera)
+        gt_image = cam.original_image[:3].cuda()
+        composite, direct = out['composite'].clamp(0.0, 1.0), out['direct'].clamp(0.0, 1.0)
+        stats['psnr'].append(psnr(composite, gt_image).mean().item())
+        stats['psnr_direct'].append(psnr(direct, gt_image).mean().item())
+        mask = cam.gt_transparent_mask.cuda()
+        if mask.any():
+            stats['glass_psnr'].append(psnr(composite * mask, gt_image * mask).mean().item())
+            stats['glass_psnr_direct'].append(psnr(direct * mask, gt_image * mask).mean().item())
+    return {key: float(np.mean(values)) if values else float('nan') for key, values in stats.items()}
 
 
-def training(model_args, pipe, params, opt, resume=False, quiet=False):
-    if model_args.ignore_clean_images:
-        raise SystemExit('This model is the no-separation ablation (--ignore_clean_images): it has no Phase II.')
-    seed_everything(model_args.seed)
-    patches, glass_record = load_glass(model_args)
-    if not glass_record.get('accepted', True):
-        raise SystemExit('glass_geometry.json failed the extraction checks (accepted: false): improve Phase I or rerun extract_glass.py with --glass_geometry')
-    settings = glass_record.get('settings', {'ablate_occlusion': True})
-    folder = phase_dir(model_args.model_path, PHASE, resume)
-    # The alpha gate's starting value, resolved for this model (the default depends on its separation), so the saved
-    # config says what was trained and render.py / the joint stage rebuild the same modules.
-    params.alpha_gate_init = alpha_gate_value(Namespace(**{**vars(params), 'separation': getattr(model_args, 'separation', None)}))
-    save_config(os.path.join(folder, 'config.json'), model_args, pipe, params, opt)
+def prepare_output_and_logger(args):
+    reflection_path = os.path.join(args.model_path, REFLECTION_DIR)
+    print('Output folder: {}'.format(reflection_path))
+    os.makedirs(reflection_path, exist_ok=True)
+    with open(os.path.join(reflection_path, 'cfg_args'), 'w') as cfg_log_f:
+        cfg_log_f.write(str(Namespace(**vars(args))))
 
-    scene = Scene(model_args, load_clean=False)
-    interface, interface_deformation, _ = load_interface(model_args, scene)
-    direct_pass = direct_pass_for(interface, interface_deformation, pipe, patches, settings, opt.cache_views)
-    field, deformation, optical, constant, reflectance = build_reflection(model_args, params, scene, len(patches))
-    blend_modules = {'optical': optical, 'constant': constant, 'reflectance': reflectance}
-    blend_groups = blend_parameter_groups(blend_modules, opt.optical_lr, opt.gate_lr)
-    blend_optimizer = torch.optim.Adam(blend_groups) if blend_groups else None
-    start = 0
-    if resume:
-        state = load_checkpoint(os.path.join(folder, 'latest.pth'))
-        restore_phase(state, field, deformation, opt, opt.deform_lr)
-        for name, module in blend_modules.items():
-            if module is not None:
-                module.load_state_dict(state['modules'][name])
-        if blend_optimizer is not None:
-            blend_optimizer.load_state_dict(state['optimizers']['blend'])
-        restore_rng_state(state)
-        start = state['iteration']
+    tb_writer = SummaryWriter(reflection_path) if TENSORBOARD_FOUND else None
+    if tb_writer is None:
+        print('Tensorboard not available: not logging progress')
+    return reflection_path, tb_writer
+
+
+def training(dataset, opt, pipe, testing_iterations, saving_iterations, interface_iteration=-1):
+    _, tb_writer = prepare_output_and_logger(dataset)
+
+    # ---- Phase I results, frozen for the whole of Phase II
+    scene, interface, interface_deform = load_interface(dataset, interface_iteration, shuffle=True)
+    interface.freeze()
+    interface_deform.freeze()
+    normal, offset, plane_record = load_plane(os.path.join(dataset.model_path, PLANE_FILE))
+    print(f'Glass plane ({plane_record.get("source", "?")}): n = {[round(v, 4) for v in normal.tolist()]}, d = {offset:.4f}')
+
+    bg_color = [1, 1, 1] if dataset.white_background else [0, 0, 0]
+    background = torch.tensor(bg_color, dtype=torch.float32, device='cuda')
+    use_virtual_camera = not dataset.ablate_virtual_camera
+
+    viewpoint_stack = scene.getTrainCameras(scale=1.0).copy()
+    num_frames = len(viewpoint_stack)
+    camera_centers = torch.stack([cam.camera_center for cam in viewpoint_stack])
+    direct_cache = DirectCache(viewpoint_stack, interface, interface_deform, pipe, background, use_gt_mask=opt.gt_glass_mask)
+
+    # ---- What Phase II trains
+    blend = BlendModel.from_args(dataset).cuda()
+    blend_optimizer = torch.optim.Adam(blend.parameters(), lr=opt.optical_lr) if blend.is_trainable else None
+
+    own_field = not dataset.shared_reflection_field
+    if own_field:
+        reflection = ReflectionGaussianModel(dataset.sh_degree)
+        reflection.create_random(normal, offset, camera_centers, scene.cameras_extent, opt.refl_init_points, opt.refl_init_radius_scale, opt.refl_init_color)
+        reflection.training_setup(opt)
+        reflection_deform = DeformModel.from_args(ReflectionGaussianModel.SCALE_DIM, dataset)
+        reflection_deform.train_setting(opt, spatial_lr_scale=scene.cameras_extent)
     else:
-        initialize_reflection(field, scene, direct_pass, patches, settings, params, pipe)
-        field.training_setup(opt)
-        deformation.training_setup(opt.deform_lr)
+        # Shared-field ablation: the reflection is the frozen interface itself, seen from the virtual camera.
+        reflection, reflection_deform = interface, interface_deform
+        if blend_optimizer is None:
+            print('Shared reflection field with pure Fresnel mixing: nothing to train, evaluating only.')
 
-    def render(cam, deforming=True, time_offset=0.0):
-        return render_composite(cam, direct_pass(cam), field, deformation, patches, settings, params, pipe, optical, constant, deforming, time_offset,
-                                reflectance)
+    num_iterations = opt.iterations if (own_field or blend_optimizer is not None) else 0
+    testing_iterations = sorted(set(i for i in testing_iterations if i <= num_iterations) | {num_iterations})
+    saving_iterations = sorted(set(i for i in saving_iterations if 0 < i <= num_iterations) | {num_iterations})
 
-    print(f'Phase II reflection renderer: {reflection_renderer(params)} (ray mode {ray_mode(params)})')
-    log = TrainingLog(folder)
-    cameras = scene.getTrainCameras()
-    frame_count = len({cam.time for cam in cameras})
-    sampler = ViewSampler(cameras)
-    previous_of = previous_frames(cameras)
-    progress = tqdm(range(start + 1, opt.iterations + 1), desc='Phase II', initial=start, total=opt.iterations, disable=quiet)
-    ema = None
-    for iteration in progress:
-        field.update_learning_rate(iteration)
-        deformation.update_learning_rate(opt.deform_lr, iteration, opt.iterations)
-        if iteration % 1000 == 0:
-            field.oneupSHdegree()
-        deforming = iteration > opt.warm_up
+    def evaluate(iteration):
+        torch.cuda.empty_cache()
+        results = []
+        train_subset = [viewpoint_stack[idx % num_frames] for idx in range(5, 30, 5)]
+        for name, cameras in (('test', scene.getTestCameras()), ('train', train_subset)):
+            if not cameras:
+                continue
+            metrics = evaluate_composite(cameras, interface, interface_deform, reflection, reflection_deform, pipe, background, normal, offset, blend, opt.gt_glass_mask, use_virtual_camera)
+            results.append({'iteration': iteration, 'split': name, **metrics})
+            print(
+                f'\n[ITER {iteration}] Evaluating {name}: PSNR {metrics["psnr"]:.3f} (direct only {metrics["psnr_direct"]:.3f}), '
+                f'glass PSNR {metrics["glass_psnr"]:.3f} (direct only {metrics["glass_psnr_direct"]:.3f})'
+            )
+            if tb_writer:
+                for key, value in metrics.items():
+                    tb_writer.add_scalar(f'{name}/{key}', value, iteration)
+        torch.cuda.empty_cache()
+        return results
 
-        cam = sampler.next()
-        noise = time_noise_offset(frame_count, opt.time_noise, opt.time_noise_until, iteration) if deforming else 0.0
-        out = render(cam, deforming, noise)
-        renders = [out]
-        previous_cam = previous_of.get(cam.uid) if opt.lambda_motion > 0 else None
-        previous = None
-        if previous_cam is not None:
-            previous = render(previous_cam, deforming, noise)
-            renders.append(previous)
-        losses = reflection_losses(out, cam, opt, previous, previous_cam, learned_correction=optical is not None)
-        loss = sum(losses.values())
-        if not torch.isfinite(loss):
-            raise RuntimeError(f'Phase II loss is not finite at iteration {iteration}; the last checkpoint is intact')
+    def save(iteration):
+        print('\n[ITER {}] Saving reflection'.format(iteration))
+        save_reflection(dataset.model_path, iteration, blend, reflection if own_field else None, reflection_deform if own_field else None)
+
+    history = []
+    ema_loss_dict = {}
+    progress_bar = tqdm(range(0, num_iterations), desc='Reflection training')
+
+    for iteration in range(1, num_iterations + 1):
+        if own_field:
+            reflection.update_learning_rate(iteration)
+            reflection_deform.update_learning_rate(iteration)
+            if iteration % 1000 == 0:
+                reflection.oneupSHdegree()
+
+        viewpoint_cam = viewpoint_stack[np.random.randint(num_frames)]
+        direct, glass_map = direct_cache(viewpoint_cam)
+
+        # The reflection field trains statically first; a shared (frozen) field always uses its own deformation.
+        deforming = iteration > opt.warm_up if own_field else True
+        noise = time_noise_std(opt, iteration, num_frames) if own_field else 0.0
+        offsets = reflection_deform.step(reflection.get_xyz, viewpoint_cam.time, noise) if deforming else None
+
+        out = render_composite(viewpoint_cam, direct, glass_map, reflection, pipe, normal, offset, reflection_offsets=offsets, blend=blend, use_virtual_camera=use_virtual_camera)
+        loss_dict = reflection_losses(out, viewpoint_cam, opt, offsets if own_field else None)
+        loss = sum(loss_dict.values())
         loss.backward()
 
         with torch.no_grad():
-            if iteration < opt.densify_until_iter:
-                for entry in renders:  # 3D position gradients for both renderers (screen space is too weak behind alpha)
-                    means = entry['deformed_means']
-                    if means.grad is not None:
-                        field.add_densification_stats(means.grad.norm(dim=-1, keepdim=True) * scene.extent, entry['visibility_filter'])
-            field.optimizer.step()
-            field.optimizer.zero_grad(set_to_none=True)
-            for optimizer in (deformation.optimizer, blend_optimizer):
-                if optimizer is not None:
-                    optimizer.step()
-                    optimizer.zero_grad(set_to_none=True)
-            if iteration < opt.densify_until_iter:
-                reset = opt.presence_reset_interval
-                if iteration > opt.densify_from_iter and iteration % opt.densification_interval == 0:
-                    field.densify_and_prune(opt.densify_grad_threshold, opt.min_presence, scene.extent, prune_large=bool(reset) and iteration > reset)
-                if reset and iteration % reset == 0:
-                    field.reset_presence()
-
-            ema = loss.item() if ema is None else 0.9 * ema + 0.1 * loss.item()
+            for key, value in loss_dict.items():
+                ema_loss_dict[key] = 0.4 * value.item() + 0.6 * ema_loss_dict.get(key, value.item())
             if iteration % 10 == 0:
-                progress.set_postfix(loss=f'{ema:.4f}', points=field.num_points)
-            record = {}
-            if iteration % opt.test_interval == 0 or iteration == opt.iterations:
-                record.update({f'test_{k}': v for k, v in evaluate_composite(scene.getTestCameras(), render).items()})
-                tqdm.write(f'[Phase II {iteration}] test {record}')
-            if iteration % opt.report_interval == 0 or record:
-                log.write(iteration, loss=loss, points=field.num_points, tile_entries=out['tile_entries'], **losses, **record)
-            if iteration % opt.checkpoint_interval == 0 or iteration == opt.iterations:
-                save_checkpoint(os.path.join(folder, 'latest.pth'), field, deformation, iteration,
-                                modules=blend_modules, optimizers={'blend': blend_optimizer})
-    field.save_ply(os.path.join(folder, 'point_cloud.ply'))
-    return field, deformation, optical, constant
+                progress_bar.set_postfix({**{k: f'{v:.4f}' for k, v in ema_loss_dict.items()}, 'Points': reflection.num_points})
+                progress_bar.update(10)
 
+            if tb_writer:
+                tb_writer.add_scalar('train_loss/total', loss.item(), iteration)
+                for key, value in loss_dict.items():
+                    tb_writer.add_scalar(f'train_loss/{key}', value.item(), iteration)
+                tb_writer.add_scalar('total_points', reflection.num_points, iteration)
 
-def parse(argv, known=False):
-    """Parsed settings of this step; with `known`, arguments of other steps are left in args.unknown (train.py)."""
-    parser = ArgumentParser(description='VIGOR-GS Phase II: reflection field with the interface and glass fixed')
-    model, pipeline = ModelParams(parser, sentinel=True), PipelineParams(parser)
-    params, optimization = ReflectionParams(parser), ReflectionOptimizationParams(parser)
-    parser.add_argument('--resume', action='store_true', help='continue <model>/reflection/latest.pth')
-    parser.add_argument('--quiet', action='store_true')
-    args, unknown = parser.parse_known_args(argv) if known else (parser.parse_args(argv), [])
-    if not args.model_path:
-        parser.error('-m is required')
-    model_args = model.extract(args)
-    model_args.model_path = os.path.abspath(model_args.model_path)
-    args.unknown = unknown
-    return load_model_args(model_args), pipeline.extract(args), params.extract(args), optimization.extract(args), args
+            if iteration in testing_iterations:
+                history.extend(evaluate(iteration))
+            if iteration in saving_iterations:
+                save(iteration)
 
+            # Densification
+            if own_field and iteration < opt.densify_until_iter:
+                visibility_filter, radii = out['visibility_filter'], out['radii']
+                reflection.max_radii2D[visibility_filter] = torch.max(reflection.max_radii2D[visibility_filter], radii[visibility_filter])
+                reflection.add_densification_stats(out['viewspace_points'], visibility_filter, iteration)
 
-def main(argv=None, known=False):
-    model_args, pipe, params, opt, args = parse(sys.argv[1:] if argv is None else argv, known)
-    training(model_args, pipe, params, opt, resume=args.resume, quiet=args.quiet)
-    print('Phase II done:', os.path.join(model_args.model_path, PHASE))
+                if iteration > opt.densify_from_iter and iteration % opt.densification_interval == 0:
+                    size_threshold = 20 if iteration > opt.opacity_reset_interval else None
+                    reflection.densify_and_prune(opt.densify_grad_threshold, opt.min_opacity, scene.cameras_extent, size_threshold)
+
+                if iteration % opt.opacity_reset_interval == 0:
+                    reflection.reset_opacity()
+
+            if iteration < num_iterations:
+                if own_field:
+                    reflection.optimizer.step()
+                    reflection.optimizer.zero_grad(set_to_none=True)
+                    if deforming:
+                        reflection_deform.optimizer.step()
+                    reflection_deform.optimizer.zero_grad(set_to_none=True)
+                if blend_optimizer is not None:
+                    blend_optimizer.step()
+                    blend_optimizer.zero_grad(set_to_none=True)
+    progress_bar.close()
+
+    if num_iterations == 0:
+        history.extend(evaluate(0))
+        save(0)
+
+    if tb_writer:
+        tb_writer.close()
+    return history
 
 
 if __name__ == '__main__':
-    main()
+    parser = ArgumentParser(description='VIGOR-GS Phase II: reflection reconstruction')
+    lp = ModelParams(parser, sentinel=True)  # the scene settings come from Phase I's cfg_args
+    op = ReflectionOptimizationParams(parser)
+    pp = PipelineParams(parser)
+    parser.add_argument('--interface_iteration', default=-1, type=int, help='Phase I iteration to load (default: the latest)')
+    parser.add_argument('--detect_anomaly', action='store_true', default=False)
+    parser.add_argument('--test_iterations', nargs='+', type=int, default=[7_000, 15_000, 30_000])
+    parser.add_argument('--save_iterations', nargs='+', type=int, default=[])
+    parser.add_argument('--quiet', action='store_true')
+    args = get_combined_args(parser, cfg_subdir=INTERFACE_DIR)
+
+    print('Optimizing ' + args.model_path)
+    safe_state(args.quiet)
+    torch.autograd.set_detect_anomaly(args.detect_anomaly)
+
+    training(lp.extract(args), op.extract(args), pp.extract(args), args.test_iterations, args.save_iterations, getattr(args, 'interface_iteration', -1))
+
+    print('\nReflection training complete.')

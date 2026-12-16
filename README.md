@@ -1,103 +1,93 @@
-<div align="center">
-
 # VIGOR-GS
 
-**V**irtual-View **I**nterface-Guided **O**ptical **R**eflection **G**aussian **S**platting
+**Virtual-View Interface-Guided Optical Reflection Gaussian Splatting**
 
-Gaussian splatting for scenes seen through glass: separate what is behind the window from what is reflected on it.
+VIGOR-GS reconstructs scenes seen through glass using two Gaussian fields trained in two phases:
 
-<p>
-  <a href="docs/framework.pdf"><img src="https://img.shields.io/badge/Framework-PDF-blue?style=for-the-badge" alt="Framework"></a>
-  <a href="docs/implementation_details.md"><img src="https://img.shields.io/badge/Docs-Implementation-green?style=for-the-badge" alt="Docs"></a>
-  <img src="https://img.shields.io/badge/Python-3.10-yellow?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10">
-  <img src="https://img.shields.io/badge/PyTorch-CUDA-red?style=for-the-badge&logo=pytorch&logoColor=white" alt="PyTorch">
-</p>
+1. **Interface field (2DGS):** trained on reflection-removed images to recover the glass surface, which is then frozen and used to estimate the glass plane.
+2. **Reflection field (3DGS):** trained on the original images and rendered from a virtual camera mirrored across the glass plane.
 
-<img src="vigor_gs_pipeline.png" alt="VIGOR-GS pipeline" width="100%">
+At render time, the direct and reflected views are rasterized separately and blended per pixel with a Fresnel-guided weight. Refraction and multiple reflections are not modeled.
 
-</div>
+## Installation
 
-## Overview
-
-A window shows two things at once: the scene behind it (transmission) and a mirrored copy of the scene in front of it (reflection). VIGOR-GS models them as two Gaussian fields and composites them with a physics-guided blend.
-
-- **Interface field.** 3D Gaussians with a flattened glass layer (occupancy × opacity), rendered with gsplat. It fits the original images. Inside the glass, a plane sweep gives a confidence and a reflection-free target, so no reflection-removed images are needed.
-- **Reflection field.** A separate 3D field, mirrored across each fixed glass plane (voted multi-plane supports) and drawn from the real camera.
-- **Composition.** `Î = (1 − α) · B + α · R`, with `α = w · σ(logit F_k + h_ψ)`.
-- **Training order.** Phase II, then a joint stage that trains both fields.
-
-Revision 1 (2D disks, reflection-removed images, a frozen interface, a custom reflected-ray kernel) is kept for models trained with it.
-
-## Quickstart
-
-Requirements: Python 3.10, PyTorch with CUDA, gsplat 1.5.3, and the two extensions in `submodules/`.
-
-```bash
-# 1. Install
+```shell
+conda create -n rtsplat python=3.10 -y
+conda activate rtsplat
 pip install -r requirements.txt
-pip install --no-build-isolation gsplat==1.5.3
-pip install submodules/simple-knn
 
-# 2. Build the 2DGS rasterizer (rm -rf build after editing any CUDA source or header)
-cd submodules/diff-surfel-anych && rm -rf build \
-  && TORCH_CUDA_ARCH_LIST=8.6 python setup.py build_ext --inplace && cd ../..
+pip install --no-build-isolation submodules/simple-knn
+pip install --no-build-isolation submodules/diff-surfel-anych
+pip install --no-build-isolation submodules/diff-gaussian-rasterization
 
-# 3. Train end to end (Revision 2), render, and compute metrics
-python train.py -s data/datasets/datasets/3D-FRONT-T/scene_1 -m output/3dfront -r 1
+pip install --no-build-isolation git+https://github.com/NVlabs/nvdiffrast
 ```
 
-Interrupted runs continue with the same command. `setup_local.sh` and `setup_lab_gpu.sh` automate the install.
+## Datasets
 
-### Step by step
+Put your datasets under the `data` folder:
 
-```bash
-python train_interface.py -s <scene> -m <model> -r 2
-python extract_glass.py -m <model>          # or --glass_geometry patches.json for known glass
-python sweep.py -m <model>                  # plane sweep, then train_interface.py --resume
-python train_reflection.py -m <model>
-python train_joint.py -m <model>            # joint stage
-python render.py -m <model> --skip_train --components
-python metrics.py -m <model>
+```
+data/
+├── rt-splatting/
+│   ├── van/
+│   │   ├── images/
+│   │   ├── sparse/
+│   │   └── transparent_masks/
+│   └── swab/
+├── nerf-casting/
+├── ...
 ```
 
-### Ablations
+VIGOR-GS scenes use this layout (see `readVigorSceneInfo` in `scene/dataset_readers.py`):
 
-```bash
-python run_ablations.py -s <scene> --root output/<scene>_ablations   # writes <root>/summary.csv
+```
+<scene>/
+├── colmap/
+│   ├── images/          original images
+│   ├── sparse/0/        COLMAP model (PINHOLE cameras)
+│   ├── frames.json      per-frame metadata, including the normalized time
+│   ├── split.json       train / test image names
+│   └── masks/           glass masks
+└── clean/               reflection-removed images (same file stems as colmap/images)
 ```
 
-Use `-r 1` for VSGD / 3D-FRONT-T and `-r 2` for Wayve.
+## Training & Evaluation
 
-## Data
+VIGOR-GS, one scene at a time:
 
-Each scene uses the layout read by `scene/dataset_readers.py`:
+```shell
+python train_interface.py -s <scene> -m output/<name> --eval    # Phase I: interface field on the clean images
+python extract_plane.py -m output/<name>                        # glass plane from the interface geometry
+python train_reflection.py -m output/<name>                     # Phase II: reflection field on the original images
+python render_vigor.py -m output/<name>
+python metrics.py -m output/<name>
+```
 
-| path | content |
-|---|---|
-| `colmap/images` | input frames |
-| `colmap/sparse/0` | COLMAP reconstruction |
-| `colmap/frames.json` | time, split, sequence |
-| `colmap/masks` | glass masks |
-| `colmap/clean_image` | reflection-removed images (Revision 1 only) |
+Without clean images, add `--clean_fallback_original` to `train_interface.py` to train Phase I on the original images instead.
 
-Masks made on distorted source images are warped onto the COLMAP grid once with `undistort_sources.py`.
+Ablations (each variant needs its own `-m` folder):
 
-## Layout
+| Flag | Script | Variant |
+|---|---|---|
+| `--ablate_factorization` | `train_interface.py` | no occupancy/opacity factorization |
+| `--ignore_clean_images` | `train_interface.py` | a single field fitted to the original images; evaluate with `render_vigor.py --direct_only` |
+| `--ablate_virtual_camera` | `train_reflection.py` | reflection field rendered from the real camera |
+| `--ablate_fresnel` | `train_reflection.py` | one learned blend constant instead of the Fresnel weight |
+| `--shared_reflection_field` | `train_reflection.py` | no separate reflection field: the interface field seen from the virtual camera |
 
-- `train.py`, `train_interface.py`, `train_reflection.py`, `train_joint.py`: training stages
-- `extract_glass.py`, `sweep.py`: glass planes and plane sweep
-- `render.py`, `metrics.py`: rendering and evaluation
-- `run_ablations.py`: ablation suite
-- `gaussian_renderer/`, `scene/`, `submodules/`: renderers, data readers, CUDA extensions
-- `docs/`: [framework](docs/framework.pdf), [implementation details](docs/implementation_details.md), [ablations](docs/ablations.md), [changelog](docs/changelog/README.md)
+RT-Splatting baseline, all benchmark scenes:
+
+```shell
+sh eval.sh
+```
 
 ## Tests
 
-```bash
-python -m pytest                # synthetic glass scene; GPU tests are skipped without CUDA
-python -m pytest -m "not slow"
+```shell
+python -m pytest
 ```
 
-## License
+## Author
 
-See [LICENSE](LICENSE).
+[@iamkyledang](https://github.com/iamkyledang)
