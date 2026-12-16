@@ -1,0 +1,68 @@
+\chapter{Introduction}
+\label{chap:introduction}
+
+\begin{chapterabstract}
+This chapter introduces the problem of reconstructing dynamic scenes viewed through planar glass, where reflected and transmitted content overlap in the same image regions and may move independently. It introduces the project motivation and the motion interpolation problem alongside its three main challenges before presenting the objectives, scope, key contributions and overall structure of the report.
+\end{chapterabstract}
+
+\section{Motivation}
+
+Glass surfaces are ubiquitous in everyday environments, from storefront windows to indoor partitions, yet they introduce significant challenges to 3D scene reconstruction. When a camera observes a scene through glass, the captured image contains a mixture of transmitted light from objects behind the surface and reflected light from the surrounding environment. Although these components overlap in image space, they originate from different regions of the 3D scene and exhibit distinct geometric behaviors. This creates an inherent ambiguity for Gaussian Splatting methods, as the observed pixel colors alone cannot reliably distinguish between reflection and transmission. Consequently, optimizing a scene representation directly against the combined appearance may lead to incorrect geometry and appearance assignments. As the viewpoint changes, these inconsistencies become more apparent because reflected and transmitted components follow different geometric transformations and exhibit varying relative visibility.
+
+The challenge becomes even greater in dynamic environments, where objects on either side of the glass may move independently. For instance, a moving object behind a window and a person reflected on its surface can overlap and separate over time, making it difficult to distinguish their individual motions while maintaining temporal consistency. Reconstructing such scenes therefore requires a representation that can separate the two visual components, account for their distinct geometric and temporal behaviors, and reproduce their combined appearance across viewpoints and time. Motivated by these challenges, this project aims to extend reflection–transmission decomposition to dynamic scenes using a Gaussian Splatting framework. By explicitly modeling the transmitted and reflected components and their interactions at the glass interface, the proposed approach seeks to recover their motion and individual appearance while enabling geometrically consistent and temporally coherent novel-view synthesis.
+
+\section{Problem Statement}
+
+Motion interpolation in dynamic 3D scenes involves reconstructing scene appearance at intermediate timestamps from a sequence of observed images. This problem becomes particularly challenging in scenes containing glass surfaces, where reflected and transmitted content overlaps within the same image regions. As objects in these two scene components may move independently, accurately reconstructing intermediate frames requires a representation that can distinguish their appearances and model their respective motion over time.
+
+Given a collection of images captured at different timestamps, the problem is to model the continuous motion of reflected and transmitted objects whose appearances are mixed in the observations and reconstruct images at unobserved intermediate timestamps. The reconstructed images should preserve scene geometry and appearance, accurately represent object motion, and maintain visual consistency across consecutive frames.
+
+Three main challenges are considered in this project:
+
+First, \textbf{reflection--transmission ambiguity} makes it difficult to distinguish the geometry, appearance, and motion of each scene component. Since reflected and transmitted content contributes to the same image regions, conventional Gaussian Splatting methods may incorrectly associate observed features with their corresponding components. Separating these components provides a foundation for modeling their motion independently and reconstructing their combined appearance through glass.
+
+Second, \textbf{independent dynamic motion} introduces additional temporal complexity when both scene components contain moving objects. Reflected and transmitted objects may follow different trajectories, resulting in overlapping appearances that evolve over time. These independent motions make it difficult to associate observed changes with their corresponding scene components.
+
+% Ordinary differential equations (ODEs) provide a means of explicitly modeling the continuous motion of Gaussian primitives and reconstructing their states at intermediate timestamps. However, accurately representing rapid and complex motion remains challenging due to the limited flexibility of explicit ODE-based motion models.
+
+Third, \textbf{Third, reflection–transmission composition} requires accurately estimating the relative contribution of each component to the observed appearance. These contributions vary with viewpoint and time, making it difficult to combine the reconstructed components appropriately at intermediate timestamps.
+% Causal autoregressive refinement is therefore investigated to exploit information from previous reconstructed frames to improve the quality of rendered frames.
+
+\section{Objectives}
+
+\begin{itemize}
+  \item Establish an independent reflection--transmission reconstruction mechanism to reconstruct reflected and transmitted scene content as separate components.
+  \item Develop a dynamic scene modeling approach to represent independent motion in reflected and transmitted scenes while maintaining spatial and temporal consistency across observations.
+  \item Adopt a causal autoregressive refinement approach to exploit temporal information from previous refined frames and improve the reconstruction quality and temporal consistency of intermediate frames.
+\end{itemize}
+
+\section{Scope}
+
+The project focuses on dynamic 3D scenes containing planar glass, with reflected and transmitted content visible within the same observations. The scene may include stationary objects as well as objects moving independently in the reflected and transmitted components. The study considers observations across camera viewpoints and timestamps, with attention to the image regions in which these components overlap. Reconstruction is concerned with the scene and motion represented by the available data, predicting events beyond the observed time interval is outside the scope of the project.
+
+The work covers data preparation, implementation of the reconstruction pipeline, and evaluation of the resulting motion interpolation framework. It examines how the reflected and transmitted components are represented, how their independent motion is modeled over time using ordinary differential equations (ODEs) \cite{wang2026}, and how they are combined through the glass interface. Furthermore, causal autoregressive refinement is investigated to improve the reconstruction quality and temporal consistency of intermediate frames. Quantitative metrics and qualitative comparisons will be used to assess reconstruction quality, temporal consistency, and computational efficiency. Ablation experiments will examine the contributions of the main design choices, while the discussion will identify the conditions under which motion interpolation and reflection–transmission separation remain challenging.
+
+The study adopts a planar-glass setting to concentrate on the interaction between reflection, transmission, and independent scene motion. Multiple stationary glass planes located at different positions and orientations in 3D space are considered. The study does not attempt to reconstruct thick or curved glass, liquid surfaces, or general transparent materials with complex geometry. Refractive distortion and multiple interreflections are also excluded from the intended model. Motion interpolation is limited to intermediate timestamps within the observed temporal range, rather than extrapolation beyond it. The conclusions will therefore be limited to the selected planar-glass scenes and the acquisition conditions examined in the experiments.
+
+\section{Contributions}
+
+This project extends motion interpolation to dynamic 3D environments containing glass surfaces by employing explicit ODE-based \cite{wang2026} motion modeling to represent the independent motion of reflected and transmitted scene components. Beyond reconstructing and combining these components to reproduce the observed appearance through glass, the study incorporates causal autoregressive refinement to exploit temporal information from previous frames, improve reconstruction quality, and maintain visual consistency across intermediate timestamps.
+
+The reconstruction approach is further examined through comparative experiments and ablation studies to assess reconstruction quality, evaluate its effectiveness, and identify its limitations under different scene conditions.
+
+\section{Report Structure}
+The rest of this report is organized as follows.
+
+\textbf{\Cref{chap:background}} presents the theoretical background and related work. It introduces Gaussian Splatting, reflection–transmission composition, continuous-time motion, and causal autoregressive models. It then reviews reflection reconstruction, transparent scene reconstruction, and dynamic Gaussian Splatting methods to identify the research gap addressed by this project.
+
+\textbf{\Cref{chap:methodology}} describes the data and the proposed framework. It defines the interface and reflection Gaussian fields with their independent ODE-based motion models, the reconstruction training phases, glass plane and virtual camera estimation, Fresnel-based composition, and causal autoregressive refinement.
+
+\textbf{\Cref{chap:implementation}} describes the datasets and frame split, the evaluation protocol and metrics, and the implementation of the reconstruction and temporal refinement pipeline.
+
+\textbf{\Cref{chap:evaluation}} reports the experimental results. It compares ExODE-GS with Deformable 3DGS, SpectroMotion, and RT-Splatting, presents ablation studies of the main design choices, and analyzes the learned components. The chapter closes with a discussion of the results with respect to the project objectives and the conditions under which separation remains difficult.
+
+\textbf{\Cref{chap:conclusion}} summarizes the findings, states the limitations of the method and the evaluation, and outlines directions for future work.
+
+\section{Summary}
+\label{sec:introduction-summary}
+This chapter has established the motivation for studying dynamic scenes viewed through glass, where transmitted and reflected content overlap within the same image regions and may exhibit independent motion. The problem is formulated as motion interpolation at unobserved intermediate timestamps, with three main challenges arising from reflection--transmission ambiguity, independent dynamic motion and the composition of the two components. To address these challenges, the project focuses on the separate reconstruction of reflected and transmitted content, ODE-based modeling of their independent motion and causal autoregressive refinement of the rendered frames. The scope is restricted to stationary planar glass and temporal interpolation within the observed time range. The next chapter introduces the theoretical foundations and reviews existing approaches relevant to the development of the proposed framework.

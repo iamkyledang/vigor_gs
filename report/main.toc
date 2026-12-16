@@ -1,0 +1,92 @@
+\changetocdepth {2}
+\babel@toc {english}{}\relax 
+\contentsline {chapter}{Declaration}{i}{section*.1}%
+\contentsline {chapter}{Acknowledgements}{ii}{section*.2}%
+\contentsline {chapter}{Abstract}{iii}{section*.3}%
+\contentsline {chapter}{Workload}{iv}{section*.4}%
+\contentsline {chapter}{Table of Contents}{v}{section*.6}%
+\contentsline {chapter}{List of Figures}{viii}{section*.7}%
+\contentsline {chapter}{List of Tables}{ix}{section*.8}%
+\contentsline {chapter}{List of Abbreviations}{x}{section*.10}%
+\contentsline {chapter}{\chapternumberline {1}Introduction}{1}{chapter.1}%
+\contentsline {section}{\numberline {1.1}Motivation}{1}{section.1.1}%
+\contentsline {section}{\numberline {1.2}Problem Statement}{2}{section.1.2}%
+\contentsline {section}{\numberline {1.3}Objectives}{3}{section.1.3}%
+\contentsline {section}{\numberline {1.4}Scope}{3}{section.1.4}%
+\contentsline {section}{\numberline {1.5}Contributions}{4}{section.1.5}%
+\contentsline {section}{\numberline {1.6}Report Structure}{4}{section.1.6}%
+\contentsline {section}{\numberline {1.7}Summary}{5}{section.1.7}%
+\contentsline {chapter}{\chapternumberline {2}Background and Related Work}{6}{chapter.2}%
+\contentsline {section}{\numberline {2.1}Background}{6}{section.2.1}%
+\contentsline {subsection}{\numberline {2.1.1}3D Gaussian Splatting}{6}{subsection.2.1.1}%
+\contentsline {subsection}{\numberline {2.1.2}2D Gaussian Splatting}{7}{subsection.2.1.2}%
+\contentsline {subsection}{\numberline {2.1.3}Gaussian Rasterization}{7}{subsection.2.1.3}%
+\contentsline {paragraph}{Rasterization in 3DGS.}{7}{section*.11}%
+\contentsline {paragraph}{Rasterization in 2DGS.}{8}{section*.12}%
+\contentsline {paragraph}{Alpha Compositing.}{8}{section*.13}%
+\contentsline {subsection}{\numberline {2.1.4}Occupancy--Opacity Factorization}{8}{subsection.2.1.4}%
+\contentsline {subsection}{\numberline {2.1.5}Causal Autoregressive Model}{9}{subsection.2.1.5}%
+\contentsline {section}{\numberline {2.2}Related Work}{9}{section.2.2}%
+\contentsline {subsection}{\numberline {2.2.1}Gaussian Splatting}{10}{subsection.2.2.1}%
+\contentsline {subsection}{\numberline {2.2.2}Reflection Reconstruction}{11}{subsection.2.2.2}%
+\contentsline {subsection}{\numberline {2.2.3}Transparent Scene Reconstruction}{12}{subsection.2.2.3}%
+\contentsline {subsection}{\numberline {2.2.4}Dynamic Gaussian Splatting}{13}{subsection.2.2.4}%
+\contentsline {section}{\numberline {2.3}Summary}{14}{section.2.3}%
+\contentsline {chapter}{\chapternumberline {3}Methodology}{15}{chapter.3}%
+\contentsline {section}{\numberline {3.1}Overview of the Proposed Approach}{15}{section.3.1}%
+\contentsline {section}{\numberline {3.2}Data}{17}{section.3.2}%
+\contentsline {section}{\numberline {3.3}Proposed Method}{19}{section.3.3}%
+\contentsline {subsection}{\numberline {3.3.1}Inputs and scene representation}{19}{subsection.3.3.1}%
+\contentsline {subsection}{\numberline {3.3.2}Time-dependent ODE Gaussian Splatting}{20}{subsection.3.3.2}%
+\contentsline {subsubsection}{Center motion}{20}{section*.17}%
+\contentsline {subsubsection}{Rotation}{21}{section*.18}%
+\contentsline {subsubsection}{Scale}{21}{section*.19}%
+\contentsline {subsubsection}{Time-dependent fields}{22}{section*.20}%
+\contentsline {subsubsection}{Motion regularization}{22}{section*.21}%
+\contentsline {subsection}{\numberline {3.3.3}Phase I: interface reconstruction}{23}{subsection.3.3.3}%
+\contentsline {subsection}{\numberline {3.3.4}Glass geometry and the virtual camera}{25}{subsection.3.3.4}%
+\contentsline {subsection}{\numberline {3.3.5}Phase II: reflection and optical composition}{26}{subsection.3.3.5}%
+\contentsline {subsection}{\numberline {3.3.6}Causal autoregressive refinement}{27}{subsection.3.3.6}%
+\contentsline {section}{\numberline {3.4}Summary}{28}{section.3.4}%
+\contentsline {chapter}{\chapternumberline {4}Experimental Setup and Implementation}{29}{chapter.4}%
+\contentsline {section}{\numberline {4.1}Benchmarks}{29}{section.4.1}%
+\contentsline {section}{\numberline {4.2}Evaluation Protocol}{30}{section.4.2}%
+\contentsline {subsection}{\numberline {4.2.1}Evaluation Procedure}{30}{subsection.4.2.1}%
+\contentsline {subsection}{\numberline {4.2.2}Evaluation Metrics}{30}{subsection.4.2.2}%
+\contentsline {section}{\numberline {4.3}Implementation Details}{32}{section.4.3}%
+\contentsline {subsection}{\numberline {4.3.1}Gaussian Splatting Libraries}{32}{subsection.4.3.1}%
+\contentsline {subsection}{\numberline {4.3.2}Phase I -- Interface Reconstruction}{32}{subsection.4.3.2}%
+\contentsline {subsection}{\numberline {4.3.3}Glass-Plane Estimation}{32}{subsection.4.3.3}%
+\contentsline {subsection}{\numberline {4.3.4}Phase II -- Reflection Reconstruction and Rendering}{33}{subsection.4.3.4}%
+\contentsline {subsection}{\numberline {4.3.5}Causal Autoregressive Refinement}{33}{subsection.4.3.5}%
+\contentsline {section}{\numberline {4.4}Summary}{35}{section.4.4}%
+\contentsline {chapter}{\chapternumberline {5}Experiments and Evaluation}{36}{chapter.5}%
+\contentsline {section}{\numberline {5.1}Results}{36}{section.5.1}%
+\contentsline {subsection}{\numberline {5.1.1}Comparison with Baselines}{36}{subsection.5.1.1}%
+\contentsline {subsection}{\numberline {5.1.2}Ablation Study}{39}{subsection.5.1.2}%
+\contentsline {subsubsection}{Ablation A: Motion per Field and Refinement}{39}{section*.27}%
+\contentsline {subsubsection}{Ablation B: Motion Terms}{40}{section*.30}%
+\contentsline {subsection}{\numberline {5.1.3}Component Analysis}{41}{subsection.5.1.3}%
+\contentsline {section}{\numberline {5.2}Discussion}{44}{section.5.2}%
+\contentsline {subsection}{\numberline {5.2.1}Objective 1 -- Separating Reflection and Transmission}{45}{subsection.5.2.1}%
+\contentsline {subsection}{\numberline {5.2.2}Objective 2 -- Modeling Independent Motion}{45}{subsection.5.2.2}%
+\contentsline {subsection}{\numberline {5.2.3}Objective 3 -- Blending and Causal Autoregressive Refinement}{45}{subsection.5.2.3}%
+\contentsline {section}{\numberline {5.3}Summary}{46}{section.5.3}%
+\contentsline {chapter}{\chapternumberline {6}Conclusion and Future Work}{47}{chapter.6}%
+\contentsline {section}{\numberline {6.1}Conclusion}{47}{section.6.1}%
+\contentsline {section}{\numberline {6.2}Limitations}{48}{section.6.2}%
+\contentsline {section}{\numberline {6.3}Future Work}{49}{section.6.3}%
+\contentsline {section}{\numberline {6.4}Summary}{51}{section.6.4}%
+\contentsline {chapter}{References}{52}{chapter*.37}%
+\contentsline {appendix}{\chapternumberline {A}Derivation of the ExODE-GS Motion}{56}{appendix.A}%
+\contentsline {section}{\numberline {A.1}Matrix Exponential and Linear ODEs}{56}{section.A.1}%
+\contentsline {section}{\numberline {A.2}Center Motion}{57}{section.A.2}%
+\contentsline {section}{\numberline {A.3}Rotation}{59}{section.A.3}%
+\contentsline {section}{\numberline {A.4}Scale}{62}{section.A.4}%
+\contentsline {appendix}{\chapternumberline {B}Source Code and Reproducibility}{63}{appendix.B}%
+\contentsline {section}{\numberline {B.1}Availability}{63}{section.B.1}%
+\contentsline {section}{\numberline {B.2}Repository Structure}{63}{section.B.2}%
+\contentsline {section}{\numberline {B.3}Software Environment}{63}{section.B.3}%
+\contentsline {section}{\numberline {B.4}Data Layout}{63}{section.B.4}%
+\contentsline {section}{\numberline {B.5}Reproducing the Experiments}{65}{section.B.5}%
+\contentsline {appendix}{\chapternumberline {C}Implementation Diary}{67}{appendix.C}%

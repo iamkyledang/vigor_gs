@@ -1,0 +1,73 @@
+% English Specialized Project cover, following the supplied faculty layout.
+\thispagestyle{empty}
+\begingroup
+\SingleSpacing
+\begin{tikzpicture}[remember picture,overlay]
+  \draw[line width=2.6pt]
+    ([xshift=9mm,yshift=-10mm]current page.north west) rectangle
+    ([xshift=-13mm,yshift=8mm]current page.south east);
+  \draw[line width=.7pt]
+    ([xshift=10.3mm,yshift=-11.3mm]current page.north west) rectangle
+    ([xshift=-14.3mm,yshift=9.3mm]current page.south east);
+
+  \coordinate (cover top) at ([xshift=-2mm]current page.north);
+  \begin{scope}[every node/.style={inner sep=0pt,outer sep=0pt}]
+    \node[anchor=north,align=center,font=\bfseries\fontsize{13.3}{17}\selectfont]
+      at ([yshift=-14mm]cover top) {VIETNAM NATIONAL UNIVERSITY HO CHI MINH CITY\\[2mm]
+        HO CHI MINH CITY UNIVERSITY OF TECHNOLOGY\\[2mm]
+        FACULTY OF COMPUTER SCIENCE AND ENGINEERING};
+
+    \node[anchor=north] at ([yshift=-41mm]cover top)
+      {\includegraphics[width=46mm]{graphics/hcmut.png}};
+
+    \node[anchor=north,align=center,font=\bfseries\fontsize{13.3}{17}\selectfont]
+      at ([yshift=-96mm]cover top)
+      {REPORT\\[2mm]
+        \MakeUppercase{\ReportCourse}\\[2mm]
+        SEMESTER \ReportSemester{} ACADEMIC YEAR \ReportAcademicYear};
+
+    \draw[line width=.55pt]
+      ([xshift=-75mm,yshift=-124.5mm]cover top) --
+      ([xshift=75mm,yshift=-124.5mm]cover top);
+    \node[align=center,text width=169mm,text=blue,
+      font=\bfseries\fontsize{20.5}{24}\selectfont]
+      at ([yshift=-138mm]cover top) {\MakeUppercase{\ReportTitle}};
+    \draw[line width=.55pt]
+      ([xshift=-75mm,yshift=-151mm]cover top) --
+      ([xshift=75mm,yshift=-151mm]cover top);
+
+    \node[font=\bfseries\fontsize{15}{18}\selectfont]
+      at ([yshift=-162.5mm]cover top) {Major: Computer Science};
+
+    \node[anchor=north west,font=\fontsize{15}{18}\selectfont]
+      at ([xshift=-67.5mm,yshift=-171mm]cover top) {%
+        \renewcommand{\arraystretch}{1.06}%
+        \begin{tabular}{@{}l@{\hspace{5mm}}l@{}}
+          \textbf{Thesis Committee:} & \ReportCommittee\\[4.5mm]
+          \textbf{Supervisor(s):} & \ReportSupervisorOne\\[4.5mm]
+          \textbf{Chairman:} & \ReportChairman\\[4.5mm]
+          \textbf{Secretary:} & \ReportSecretary\\[4.5mm]
+          \textbf{Member:} & \ReportCommitteeMember
+        \end{tabular}%
+      };
+
+    \node[font=\bfseries\fontsize{14}{17}\selectfont]
+      at ([yshift=-237.5mm]cover top)
+      {\rule[.48ex]{11mm}{.55pt}o0o\rule[.48ex]{11mm}{.55pt}};
+
+    \node[anchor=north,font=\fontsize{15}{18}\selectfont]
+      at ([yshift=-244mm]cover top) {%
+        \renewcommand{\arraystretch}{1.06}%
+        \begin{tabular}{@{}l@{\hspace{5mm}}l@{}}
+          \textbf{Student 1:} & \ReportStudent{} - \ReportStudentID\\[5mm]
+          \textbf{Student 2:} & \ReportStudentTwo{} - \ReportStudentIDTwo
+        \end{tabular}%
+      };
+
+    \node[font=\fontsize{15}{18}\selectfont]
+      at ([yshift=-280.5mm]cover top) {Ho Chi Minh City, \ReportCoverDate};
+  \end{scope}
+\end{tikzpicture}
+\endgroup
+\null
+\clearpage

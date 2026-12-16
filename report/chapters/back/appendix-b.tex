@@ -1,0 +1,115 @@
+\chapter{Source Code and Reproducibility}
+\label{app:source-code}
+
+\section{Availability}
+
+The ExODE-GS source code is available on GitHub.
+\begin{center}
+  \url{https://github.com/iamkyledang/ex_ode_gs}
+\end{center}
+
+\section{Repository Structure}
+
+\Cref{tab:repo-structure} lists the main parts of the repository.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Main files and directories of the repository.}
+  \label{tab:repo-structure}
+  \small
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.33\linewidth}X@{}}
+    \toprule
+    Path & Content\\
+    \midrule
+    \texttt{train\_interface.py} & Phase I: trains the interface field and its ExODE-GS motion parameters\\
+    \texttt{extract\_plane.py} & Estimates the glass plane from the trained interface field\\
+    \texttt{train\_reflection.py} & Phase II: trains the reflection field, its ExODE-GS motion parameters, and the base reflectance $F_0$\\
+    \texttt{render\_vigor.py} & Renders the composite image and its components $B_t$, $R_t$, $\alpha_t R_t$, $\alpha_t$, and $g_t$\\
+    \texttt{train\_refiner.py} & Trains the causal autoregressive refiner $f_\theta$ and refines the rendered sequence\\
+    \texttt{metrics.py} & Computes PSNR, SSIM, and LPIPS on rendered test views\\
+    \texttt{train.py}, \texttt{render.py} & RT-Splatting baseline\\
+    \texttt{undistort\_sources.py} & Aligns glass masks and reflection-removed images with the undistorted COLMAP images\\
+    \texttt{scene/} & Gaussian fields, ExODE-GS motion, cameras, and dataset loaders\\
+    \texttt{refiner/} & Refinement network, optical-flow alignment, and frame ordering\\
+    \texttt{gaussian\_renderer/} & Interface, reflection, and composite renderers\\
+    \texttt{utils/} & Fresnel weight, virtual camera, plane fitting, losses, and memory management\\
+    \texttt{arguments/} & Model, optimization, and ablation parameters\\
+    \texttt{submodules/} & CUDA rasterizers for 2D and 3D Gaussians and the nearest-neighbor extension\\
+    \texttt{run\_exode.py}, \texttt{run\_ablations.py} & Run the full pipeline on one scene and the ablation suite\\
+    \texttt{tests/} & Unit tests of the data loading, models, renderers, and ablation switches\\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\section{Software Environment}
+
+The code requires Python, PyTorch with CUDA support, and an NVIDIA GPU. The Python dependencies are listed in \texttt{requirements.txt}. Three CUDA extensions in \texttt{submodules/} and the \texttt{nvdiffrast} library must be built against the installed PyTorch:
+\begin{verbatim}
+pip install -r requirements.txt
+pip install --no-build-isolation submodules/simple-knn
+pip install --no-build-isolation submodules/diff-surfel-anych
+pip install --no-build-isolation submodules/diff-gaussian-rasterization
+pip install --no-build-isolation git+https://github.com/NVlabs/nvdiffrast
+\end{verbatim}
+
+\section{Data Layout}
+
+Each scene follows the layout below. Glass masks and reflection-removed images share the file names and pixel grid of the undistorted images.
+\begin{verbatim}
+<scene>/colmap/
+    images/        original images
+    sparse/0/      COLMAP model with pinhole cameras
+    masks/         glass masks
+    clean_image/   reflection-removed images (train/ and test/)
+    frames.json    per-frame metadata, including the timestamp
+    split.json     training and test image names
+\end{verbatim}
+
+\section{Reproducing the Experiments}
+
+All commands are run from the repository root. A full ExODE-GS run on one scene consists of six steps:
+\begin{verbatim}
+python train_interface.py -s <scene> -m <out> -r <factor> --eval
+python extract_plane.py   -m <out>
+python train_reflection.py -m <out>
+python render_vigor.py    -m <out> --skip_train
+python train_refiner.py   -m <out>
+python metrics.py         -m <out>
+\end{verbatim}
+The resolution factor \texttt{-r} is 1 for VSGD and 3D-FRONT-T and 2 for WayveScenes101. Each ablation variant of \Cref{chap:evaluation} uses its own output folder and the switches listed in \Cref{tab:ablation-flags}. Variant A2 reuses the Phase I output and glass plane of the full model, and A4 reuses those of A1. Variant A3 has no run of its own: it is the composite of the full model before refinement, in \texttt{test/ours\_<N>/}.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Command-line switches of the ablation variants.}
+  \label{tab:ablation-flags}
+  \small
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabularx}{\linewidth}{@{}lp{0.33\linewidth}X@{}}
+    \toprule
+    Variant & Switch & Script\\
+    \midrule
+    A1 & \texttt{--static\_interface} & \texttt{train\_interface.py}\\
+    A2 & \texttt{--static\_reflection} & \texttt{train\_reflection.py}\\
+    A3 & None (refiner not trained) & \texttt{render\_vigor.py} output of the full model\\
+    A4 & \texttt{--static\_interface}, \texttt{--static\_reflection} & \texttt{train\_interface.py}, \texttt{train\_reflection.py}\\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\noindent
+The RT-Splatting baseline is trained and rendered with:
+\begin{verbatim}
+python train.py -s <scene> -m <out> -r <factor> --eval --ignore_clean_images \
+    --iterations 61000 --init_until_iter 700 --norm_loss_from_iter 700
+python render.py -m <out> --skip_train --skip_mesh
+\end{verbatim}
+
+\noindent
+The scores inside and outside the glass in \Cref{chap:evaluation} are computed from the saved test renders of each method:
+\begin{verbatim}
+python eval_masked_baselines.py --scene_dir <scene> -r <factor> \
+    --renders <run>/test/<iteration>/renders --gt <run>/test/<iteration>/gt \
+    --out result.json --label <method>
+\end{verbatim}
+Here \texttt{-r} is the evaluation factor. The script matches each rendered view to its test frame, resizes renders made at the original resolution with the same filter as the reference images, and reports per-frame and averaged metrics.

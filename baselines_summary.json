@@ -1,0 +1,1027 @@
+{
+ "description": "Baselines vs VIGOR-GS (viet_huynh full model), re-scored with vigor_gs_quan_dang/metrics.py",
+ "protocol": {
+  "image_metrics": "metrics.py: PSNR/SSIM/LPIPS(VGG) on the full image; PSNR-M = PSNR over the glass-mask pixels only; SSIM-M / LPIPS-M on mask-multiplied images; views without glass excluded from -M means (none here).",
+  "reference": "GT and glass masks rebuilt from vigor_gs_data/<scene>/colmap (split.json test frames) with VIGOR-GS loader (cv2 INTER_AREA, mask area > 0.5) at the evaluation resolution; every method scored on the same pixels. Renders matched to test frames by thumbnail (all in file order); renders of another size resized (INTER_AREA shrinking, INTER_LINEAR growing).",
+  "fps": "Same GPU for all methods (NVIDIA GeForce RTX 3060 Laptop GPU, 6 GB); test views rendered at the evaluation resolution with each method's own code and final checkpoint; 1 warm-up pass + 3 timed passes, CUDA events around the per-frame render call (deformation included; loading, colour conversion and saving excluded); mean over repeat runs.",
+  "training_time": "Hours of the training loop as logged by the original run (tqdm / TensorBoard), following the checkpoint lineage of the final model: work redone after crashes / abandoned attempts excluded; rendering and evaluation excluded. Runs used different GPUs (A100, L4, T4, a 24 GB lab GPU), so training times are not hardware-normalised."
+ },
+ "columns": [
+  "SSIM",
+  "PSNR",
+  "LPIPS",
+  "FPS",
+  "Training time (h)",
+  "SSIM-M",
+  "PSNR-M",
+  "LPIPS-M"
+ ],
+ "higher_is_better": {
+  "SSIM": true,
+  "PSNR": true,
+  "LPIPS": false,
+  "FPS": true,
+  "Training time (h)": false,
+  "SSIM-M": true,
+  "PSNR-M": true,
+  "LPIPS-M": false
+ },
+ "scenes": {
+  "VSGD_0758": {
+   "label": "VSGD 0758 (-r 2)",
+   "eval_size": [
+    964,
+    540
+   ],
+   "rows": {
+    "GLINT": {
+     "SSIM": 0.8399069309234619,
+     "PSNR": 25.316989668484393,
+     "LPIPS": 0.3426442197684584,
+     "FPS": 3.022102898425757,
+     "Training time (h)": 45.16555555555556,
+     "SSIM-M": 0.9070404398030248,
+     "PSNR-M": 23.96350048328268,
+     "LPIPS-M": 0.18231377699251833
+    },
+    "RT-Splatting": {
+     "SSIM": 0.9461655719526882,
+     "PSNR": 34.87320110715669,
+     "LPIPS": 0.16564259755200353,
+     "FPS": 16.31720378027331,
+     "Training time (h)": 4.593055555555556,
+     "SSIM-M": 0.9730465247713286,
+     "PSNR-M": 33.37911724222118,
+     "LPIPS-M": 0.07497783634683182
+    },
+    "Deformable 3DGS": {
+     "SSIM": 0.9468605888300928,
+     "PSNR": 34.40257328954236,
+     "LPIPS": 0.18172313324336348,
+     "FPS": 12.811735684697226,
+     "Training time (h)": 3.325,
+     "SSIM-M": 0.9691519613923698,
+     "PSNR-M": 32.379202415203224,
+     "LPIPS-M": 0.09203349901684399
+    },
+    "SpectroMotion": {
+     "SSIM": 0.9329010597590742,
+     "PSNR": 32.80586229521653,
+     "LPIPS": 0.2238498468851221,
+     "FPS": 5.403950286284603,
+     "Training time (h)": 7.5344444444444445,
+     "SSIM-M": 0.9632088953051073,
+     "PSNR-M": 30.890277073301117,
+     "LPIPS-M": 0.10781852823906932
+    },
+    "vigor_gs_viet_huynh": {
+     "SSIM": 0.9408533223744097,
+     "PSNR": 33.24047601634059,
+     "LPIPS": 0.20703842927669658,
+     "FPS": 12.75615289979961,
+     "Training time (h)": 0.8094444444444444,
+     "SSIM-M": 0.9698152747647516,
+     "PSNR-M": 31.40855703682735,
+     "LPIPS-M": 0.09439213124328646
+    }
+   },
+   "best": {
+    "SSIM": [
+     "Deformable 3DGS"
+    ],
+    "PSNR": [
+     "RT-Splatting"
+    ],
+    "LPIPS": [
+     "RT-Splatting"
+    ],
+    "FPS": [
+     "RT-Splatting"
+    ],
+    "Training time (h)": [
+     "vigor_gs_viet_huynh"
+    ],
+    "SSIM-M": [
+     "RT-Splatting"
+    ],
+    "PSNR-M": [
+     "RT-Splatting"
+    ],
+    "LPIPS-M": [
+     "RT-Splatting"
+    ]
+   },
+   "details": {
+    "GLINT": {
+     "source": "DACN_HK261/results/GLINT/results/glint/vsgd/0758 (eval/8cd8a52c2acdb9f3/pred, checkpoints/latest.pt)",
+     "render_size": [
+      [
+       1927,
+       1080
+      ]
+     ],
+     "views": 29,
+     "gt_check_psnr_min": 100.0,
+     "training_time_s": 162596,
+     "training_time_source": "PARTLY ESTIMATED. T4 1->15000 56226 s + T4 15001->18000 26511 s (logs) + 18001->22000 37631 s (no log: from checkpoint save times step_019000..022000, the first 1000 iterations interpolated at 9408 s) + lab 24 GB GPU 22001->40000 20094 s + 40001->60000 22134 s (logs)",
+     "fps_runs": [
+      {
+       "fps": 3.024171956320783,
+       "mean_ms": 330.6690275696502,
+       "median_ms": 315.2435302734375,
+       "render_size": [
+        963,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 1104.5859375
+      },
+      {
+       "fps": 3.0190057715784717,
+       "mean_ms": 331.23487520765985,
+       "median_ms": 316.5469665527344,
+       "render_size": [
+        963,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 1104.5859375
+      },
+      {
+       "fps": 3.0231309673780173,
+       "mean_ms": 330.7828905829068,
+       "median_ms": 316.22479248046875,
+       "render_size": [
+        963,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 1104.5859375
+      }
+     ],
+     "caveat": "Training time partly estimated (log of iterations 18001-22000 missing)."
+    },
+    "RT-Splatting": {
+     "source": "DACN_HK261/results/RT-Splatting/vsgd/test/ours_61000",
+     "render_size": [
+      [
+       964,
+       540
+      ]
+     ],
+     "views": 29,
+     "gt_check_psnr_min": 52.31579199761748,
+     "training_time_s": 16535,
+     "training_time_source": "log.txt tqdm, one session 0->61000 (Colab, GPU not logged)",
+     "fps_runs": [
+      {
+       "fps": 16.12312406508273,
+       "mean_ms": 62.02271941612507,
+       "median_ms": 62.463104248046875,
+       "render_size": [
+        964,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 1577.1171875
+      },
+      {
+       "fps": 16.460134174860958,
+       "mean_ms": 60.752846202631105,
+       "median_ms": 62.51724624633789,
+       "render_size": [
+        964,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 1577.1171875
+      },
+      {
+       "fps": 16.36835310087624,
+       "mean_ms": 61.09350121158293,
+       "median_ms": 63.04764938354492,
+       "render_size": [
+        964,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 1577.1171875
+      }
+     ],
+     "caveat": null
+    },
+    "Deformable 3DGS": {
+     "source": "DACN_HK261/results/Deformable-3D-Gaussians/output/vsgd/0758/test/ours_40000",
+     "render_size": [
+      [
+       1927,
+       1080
+      ]
+     ],
+     "views": 29,
+     "gt_check_psnr_min": 100.0,
+     "training_time_s": 11970,
+     "training_time_source": "TensorBoard event file wall time, step 1->40000, one process (the Nov 12 logs/ run is an earlier, replaced run); GPU not logged",
+     "fps_runs": [
+      {
+       "fps": 12.885245543534275,
+       "mean_ms": 77.60814465051409,
+       "median_ms": 77.24947357177734,
+       "render_size": [
+        964,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 452.2373046875
+      },
+      {
+       "fps": 12.767932293541689,
+       "mean_ms": 78.32121732865257,
+       "median_ms": 77.85779571533203,
+       "render_size": [
+        964,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 452.2373046875
+      },
+      {
+       "fps": 12.782029217015712,
+       "mean_ms": 78.23483916534775,
+       "median_ms": 77.87091064453125,
+       "render_size": [
+        964,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 452.2373046875
+      }
+     ],
+     "caveat": null
+    },
+    "SpectroMotion": {
+     "source": "DACN_HK261/results/SpectroMotion/output/vsgd/0758/test/ours_40000",
+     "render_size": [
+      [
+       1927,
+       1080
+      ]
+     ],
+     "views": 29,
+     "gt_check_psnr_min": 100.0,
+     "training_time_s": 27124,
+     "training_time_source": "logs/run_full tqdm, one session 0->40000 on L4 (an abandoned 0->7800 attempt excluded)",
+     "fps_runs": [
+      {
+       "fps": 5.438676147119328,
+       "mean_ms": 183.8682747325678,
+       "median_ms": 183.59193420410156,
+       "render_size": [
+        964,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 503.8896484375
+      },
+      {
+       "fps": 5.385700410332129,
+       "mean_ms": 185.67687093800512,
+       "median_ms": 185.59896850585938,
+       "render_size": [
+        964,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 503.8896484375
+      },
+      {
+       "fps": 5.387474301402353,
+       "mean_ms": 185.61573458265985,
+       "median_ms": 185.60540771484375,
+       "render_size": [
+        964,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 503.8896484375
+      }
+     ],
+     "caveat": null
+    },
+    "vigor_gs_viet_huynh": {
+     "source": "DACN_HK261/framework_run/vigor_gs_runs/VSGD_0758/full/test/ours_30000",
+     "render_size": [
+      [
+       964,
+       540
+      ]
+     ],
+     "views": 29,
+     "gt_check_psnr_min": 51.29734998654058,
+     "training_time_s": 2914,
+     "training_time_source": "log.txt tqdm: Phase I 2034 s + Phase II 880 s (plane fit excluded; Colab, GPU not logged)",
+     "fps_runs": [
+      {
+       "fps": 12.524753897825871,
+       "mean_ms": 79.8418881646518,
+       "median_ms": 79.86278533935547,
+       "render_size": [
+        964,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 473.0673828125
+      },
+      {
+       "fps": 12.870861396571822,
+       "mean_ms": 77.69487753681753,
+       "median_ms": 79.0087661743164,
+       "render_size": [
+        964,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 473.0673828125
+      },
+      {
+       "fps": 12.872843405001136,
+       "mean_ms": 77.68291499696929,
+       "median_ms": 78.66352081298828,
+       "render_size": [
+        964,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 473.0673828125
+      }
+     ],
+     "caveat": null
+    }
+   }
+  },
+  "WayveScene101_scene_001": {
+   "label": "WayveScene101 scene_001 (-r 2)",
+   "eval_size": [
+    1636,
+    612
+   ],
+   "rows": {
+    "GLINT": {
+     "SSIM": 0.7828157871961594,
+     "PSNR": 20.656693291664123,
+     "LPIPS": 0.21935730427503586,
+     "FPS": 1.3704596816072692,
+     "Training time (h)": 11.581388888888888,
+     "SSIM-M": 0.9332283541560173,
+     "PSNR-M": 22.208359909057616,
+     "LPIPS-M": 0.06468310160562396
+    },
+    "RT-Splatting": {
+     "SSIM": 0.8681930840015412,
+     "PSNR": 23.59582495689392,
+     "LPIPS": 0.14976684376597404,
+     "FPS": 5.081174357991758,
+     "Training time (h)": 4.3116666666666665,
+     "SSIM-M": 0.9559745565056801,
+     "PSNR-M": 24.819903087615966,
+     "LPIPS-M": 0.04275531605817377
+    },
+    "Deformable 3DGS": {
+     "SSIM": 0.9050057172775269,
+     "PSNR": 26.851731967926025,
+     "LPIPS": 0.12203903906047345,
+     "FPS": 1.50419751375657,
+     "Training time (h)": 40.98444444444444,
+     "SSIM-M": 0.9625988930463791,
+     "PSNR-M": 27.391674709320068,
+     "LPIPS-M": 0.03926563321147114
+    },
+    "SpectroMotion": {
+     "SSIM": 0.8947218894958496,
+     "PSNR": 26.466354751586913,
+     "LPIPS": 0.148888049274683,
+     "FPS": 0.7354108272184526,
+     "Training time (h)": 72.29166666666667,
+     "SSIM-M": 0.9605815157294273,
+     "PSNR-M": 27.20045385360718,
+     "LPIPS-M": 0.044590097898617384
+    },
+    "vigor_gs_viet_huynh": {
+     "SSIM": 0.8749326303601265,
+     "PSNR": 24.951577138900756,
+     "LPIPS": 0.16570015624165535,
+     "FPS": 2.7186062236442727,
+     "Training time (h)": 2.4844444444444442,
+     "SSIM-M": 0.9537312492728234,
+     "PSNR-M": 25.48536925315857,
+     "LPIPS-M": 0.051957769552245736
+    }
+   },
+   "best": {
+    "SSIM": [
+     "Deformable 3DGS"
+    ],
+    "PSNR": [
+     "Deformable 3DGS"
+    ],
+    "LPIPS": [
+     "Deformable 3DGS"
+    ],
+    "FPS": [
+     "RT-Splatting"
+    ],
+    "Training time (h)": [
+     "vigor_gs_viet_huynh"
+    ],
+    "SSIM-M": [
+     "Deformable 3DGS"
+    ],
+    "PSNR-M": [
+     "Deformable 3DGS"
+    ],
+    "LPIPS-M": [
+     "Deformable 3DGS"
+    ]
+   },
+   "details": {
+    "GLINT": {
+     "source": "DACN_HK261/results/GLINT/results/glint_r2/wayvescene101/scene_001 (eval/fc3e33e387871463/pred, checkpoints/latest.pt)",
+     "render_size": [
+      [
+       1635,
+       612
+      ]
+     ],
+     "views": 40,
+     "gt_check_psnr_min": 41.936019039227205,
+     "training_time_s": 41693,
+     "training_time_source": "train.log tqdm over 3 resumed sessions (1-41k, 41-48k, 48-60k) on the lab 24 GB GPU; redone work excluded (42173 s with it)",
+     "fps_runs": [
+      {
+       "fps": 1.3657061284280776,
+       "mean_ms": 732.2219467163086,
+       "median_ms": 687.9046630859375,
+       "render_size": [
+        1635,
+        612
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 1471.30908203125
+      },
+      {
+       "fps": 1.3745866641539182,
+       "mean_ms": 727.4914169311523,
+       "median_ms": 681.9409790039062,
+       "render_size": [
+        1635,
+        612
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 1471.30908203125
+      },
+      {
+       "fps": 1.371086252239812,
+       "mean_ms": 729.3487177530925,
+       "median_ms": 683.9773559570312,
+       "render_size": [
+        1635,
+        612
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 1471.30908203125
+      }
+     ],
+     "caveat": null
+    },
+    "RT-Splatting": {
+     "source": "DACN_HK261/results/RT-Splatting/wayve/test/ours_61000",
+     "render_size": [
+      [
+       1636,
+       612
+      ]
+     ],
+     "views": 40,
+     "gt_check_psnr_min": 46.000084391056916,
+     "training_time_s": 15522,
+     "training_time_source": "log.txt tqdm, one session 0->61000 (Colab, GPU not logged)",
+     "fps_runs": [
+      {
+       "fps": 4.945587500927119,
+       "mean_ms": 202.20044631958007,
+       "median_ms": 189.0590591430664,
+       "render_size": [
+        1636,
+        612
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 3424.0703125
+      },
+      {
+       "fps": 5.1551735207079625,
+       "mean_ms": 193.97989145914713,
+       "median_ms": 178.82211303710938,
+       "render_size": [
+        1636,
+        612
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 3424.0703125
+      },
+      {
+       "fps": 5.142762052340191,
+       "mean_ms": 194.44803975423176,
+       "median_ms": 178.7289581298828,
+       "render_size": [
+        1636,
+        612
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 3424.0703125
+      }
+     ],
+     "caveat": null
+    },
+    "Deformable 3DGS": {
+     "source": "DACN_HK261/results/Deformable-3D-Gaussians/output/wayvescene101/scene_001/test/ours_40000",
+     "render_size": [
+      [
+       3271,
+       1224
+      ]
+     ],
+     "views": 40,
+     "gt_check_psnr_min": 100.0,
+     "training_time_s": 147544,
+     "training_time_source": "TensorBoard event file wall time, step 1->40000, one process (median 3.7 s/iteration); GPU not logged",
+     "fps_runs": [
+      {
+       "fps": 1.5095010336609447,
+       "mean_ms": 662.470563252767,
+       "median_ms": 660.8507690429688,
+       "render_size": [
+        1636,
+        612
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 2515.49853515625
+      },
+      {
+       "fps": 1.5024959301173588,
+       "mean_ms": 665.5592071533204,
+       "median_ms": 663.8172607421875,
+       "render_size": [
+        1636,
+        612
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 2515.49853515625
+      },
+      {
+       "fps": 1.5005955774914062,
+       "mean_ms": 666.4020706176758,
+       "median_ms": 664.21044921875,
+       "render_size": [
+        1636,
+        612
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 2515.49853515625
+      }
+     ],
+     "caveat": null
+    },
+    "SpectroMotion": {
+     "source": "DACN_HK261/results/SpectroMotion/output/wayvescene101/scene_001/test/ours_40000",
+     "render_size": [
+      [
+       3271,
+       1224
+      ]
+     ],
+     "views": 40,
+     "gt_check_psnr_min": 100.0,
+     "training_time_s": 260250,
+     "training_time_source": "logs/run_full tqdm over 7 resumed T4 sessions (0-15k, 15-20k, 20-21k, 21-23k, 23-31k, 31-36k, 36-40k); work redone after crashes excluded (343152 s with it)",
+     "fps_runs": [
+      {
+       "fps": 0.737266011667644,
+       "mean_ms": 1356.3625396728517,
+       "median_ms": 1354.2543334960938,
+       "render_size": [
+        1636,
+        612
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 2329.72216796875
+      },
+      {
+       "fps": 0.7352163596152508,
+       "mean_ms": 1360.1438364664714,
+       "median_ms": 1357.96630859375,
+       "render_size": [
+        1636,
+        612
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 2329.72216796875
+      },
+      {
+       "fps": 0.733750110372463,
+       "mean_ms": 1362.8618052164713,
+       "median_ms": 1360.6998291015625,
+       "render_size": [
+        1636,
+        612
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 2329.72216796875
+      }
+     ],
+     "caveat": null
+    },
+    "vigor_gs_viet_huynh": {
+     "source": "DACN_HK261/framework_run/vigor_gs_runs/WayveScene101_scene_001_dai/full/test/ours_30000",
+     "render_size": [
+      [
+       1636,
+       612
+      ]
+     ],
+     "views": 40,
+     "gt_check_psnr_min": 44.54003252868644,
+     "training_time_s": 8944,
+     "training_time_source": "log.txt tqdm: Phase I 8147 s + Phase II 797 s (an abandoned first Phase I attempt, 0->3000 / 202 s, excluded; A100 40 GB)",
+     "fps_runs": [
+      {
+       "fps": 2.726113232162449,
+       "mean_ms": 366.82262064615884,
+       "median_ms": 361.53392028808594,
+       "render_size": [
+        1636,
+        612
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 3773.03515625
+      },
+      {
+       "fps": 2.715115090785556,
+       "mean_ms": 368.3085123697917,
+       "median_ms": 363.770263671875,
+       "render_size": [
+        1636,
+        612
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 3773.03515625
+      },
+      {
+       "fps": 2.7145903479848137,
+       "mean_ms": 368.37970809936525,
+       "median_ms": 362.6271057128906,
+       "render_size": [
+        1636,
+        612
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 3773.03515625
+      }
+     ],
+     "caveat": null
+    }
+   }
+  },
+  "3D-FRONT-T_scene_1": {
+   "label": "3D-FRONT-T scene_1 (-r 1)",
+   "eval_size": [
+    960,
+    540
+   ],
+   "rows": {
+    "GLINT": {
+     "SSIM": 0.7694993194411782,
+     "PSNR": 26.118842237135944,
+     "LPIPS": 0.3427457967225243,
+     "FPS": 1.2645428064124682,
+     "Training time (h)": 10.70861111111111,
+     "SSIM-M": 0.9259604513645172,
+     "PSNR-M": 26.262945848352768,
+     "LPIPS-M": 0.09646283933783278
+    },
+    "RT-Splatting": {
+     "SSIM": 0.85754833501928,
+     "PSNR": 30.219649819766772,
+     "LPIPS": 0.2295479375649901,
+     "FPS": 13.592905740831903,
+     "Training time (h)": 2.1491666666666664,
+     "SSIM-M": 0.9428957665667814,
+     "PSNR-M": 28.547606131609747,
+     "LPIPS-M": 0.07500079465920434
+    },
+    "Deformable 3DGS": {
+     "SSIM": 0.8649546223528245,
+     "PSNR": 30.95395290150362,
+     "LPIPS": 0.2197511301321142,
+     "FPS": 4.460691106560604,
+     "Training time (h)": 25.141944444444444,
+     "SSIM-M": 0.9452259067226859,
+     "PSNR-M": 28.818480379441205,
+     "LPIPS-M": 0.0699657367213684
+    },
+    "SpectroMotion": {
+     "SSIM": 0.8578549342996934,
+     "PSNR": 30.272194750168744,
+     "LPIPS": 0.2412037753006991,
+     "FPS": 1.612353342598791,
+     "Training time (h)": 29.774166666666666,
+     "SSIM-M": 0.9416066653588239,
+     "PSNR-M": 27.965001835542566,
+     "LPIPS-M": 0.07983057533719522
+    },
+    "vigor_gs_viet_huynh": {
+     "SSIM": 0.8376906058367561,
+     "PSNR": 29.321549808277805,
+     "LPIPS": 0.2691885289900443,
+     "FPS": 7.595281370938295,
+     "Training time (h)": 1.1933333333333334,
+     "SSIM-M": 0.9320408596712,
+     "PSNR-M": 27.4520424674539,
+     "LPIPS-M": 0.09070166855064385
+    }
+   },
+   "best": {
+    "SSIM": [
+     "Deformable 3DGS"
+    ],
+    "PSNR": [
+     "Deformable 3DGS"
+    ],
+    "LPIPS": [
+     "Deformable 3DGS"
+    ],
+    "FPS": [
+     "RT-Splatting"
+    ],
+    "Training time (h)": [
+     "vigor_gs_viet_huynh"
+    ],
+    "SSIM-M": [
+     "Deformable 3DGS"
+    ],
+    "PSNR-M": [
+     "Deformable 3DGS"
+    ],
+    "LPIPS-M": [
+     "Deformable 3DGS"
+    ]
+   },
+   "details": {
+    "GLINT": {
+     "source": "DACN_HK261/results/GLINT/results/glint/3d-front-t/scene_1 (eval/8710347bb4274570/pred; FPS from checkpoints/step_058000.pt, the latest on Drive)",
+     "render_size": [
+      [
+       480,
+       270
+      ]
+     ],
+     "views": 34,
+     "gt_check_psnr_min": 29.133329592776754,
+     "training_time_s": 38551,
+     "training_time_source": "T4 1->45000 35960 s (log covers 1->6900; the rest from checkpoint save times, anchored on the log at step 5000) + lab 24 GB GPU 45001->60000 2591 s (log)",
+     "fps_runs": [
+      {
+       "fps": 1.2782913036281465,
+       "mean_ms": 782.2942995557598,
+       "median_ms": 787.6658935546875,
+       "render_size": [
+        960,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 657.640625
+      },
+      {
+       "fps": 1.2599915836047313,
+       "mean_ms": 793.6560950185739,
+       "median_ms": 797.8740539550781,
+       "render_size": [
+        960,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 657.640625
+      },
+      {
+       "fps": 1.2553455320045268,
+       "mean_ms": 796.5934274710861,
+       "median_ms": 797.0723876953125,
+       "render_size": [
+        960,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 657.640625
+      }
+     ],
+     "caveat": "GLINT trained and rendered 3D-FRONT-T at 480x270 (ratio 0.5); its renders are upsampled to the 960x540 evaluation size. Measured effect is small: the same (58k) checkpoint rendered natively at 960x540 scores PSNR +0.12 dB, SSIM +0.014, LPIPS -0.036, PSNR-M -0.43 dB, SSIM-M -0.001, LPIPS-M -0.005 vs its 480x270 render upsampled (diag_work/)."
+    },
+    "RT-Splatting": {
+     "source": "DACN_HK261/results/RT-Splatting/3DFRONT/test/ours_61000",
+     "render_size": [
+      [
+       960,
+       540
+      ]
+     ],
+     "views": 34,
+     "gt_check_psnr_min": 100.0,
+     "training_time_s": 7737,
+     "training_time_source": "log.txt tqdm, one session 0->61000 (Colab, GPU not logged)",
+     "fps_runs": [
+      {
+       "fps": 12.477660089304297,
+       "mean_ms": 80.14323141060623,
+       "median_ms": 80.5749626159668,
+       "render_size": [
+        960,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 1663.9677734375
+      },
+      {
+       "fps": 14.193472706322513,
+       "mean_ms": 70.45492112402822,
+       "median_ms": 70.71539306640625,
+       "render_size": [
+        960,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 1663.9677734375
+      },
+      {
+       "fps": 14.107584426868899,
+       "mean_ms": 70.88385720346488,
+       "median_ms": 70.81310272216797,
+       "render_size": [
+        960,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 1663.9677734375
+      }
+     ],
+     "caveat": null
+    },
+    "Deformable 3DGS": {
+     "source": "DACN_HK261/results/Deformable-3D-Gaussians/output/3d-front-t/scene_1/test/ours_40000",
+     "render_size": [
+      [
+       960,
+       540
+      ]
+     ],
+     "views": 34,
+     "gt_check_psnr_min": 100.0,
+     "training_time_s": 90511,
+     "training_time_source": "TensorBoard event file wall time, step 1->40000, one process (median 2.2 s/iteration); GPU not logged",
+     "fps_runs": [
+      {
+       "fps": 4.472185531441432,
+       "mean_ms": 223.60431895536536,
+       "median_ms": 223.1572494506836,
+       "render_size": [
+        960,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 730.35693359375
+      },
+      {
+       "fps": 4.459389413256985,
+       "mean_ms": 224.24594654756433,
+       "median_ms": 223.8590850830078,
+       "render_size": [
+        960,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 730.35693359375
+      },
+      {
+       "fps": 4.450498374983394,
+       "mean_ms": 224.69393666585287,
+       "median_ms": 224.2712173461914,
+       "render_size": [
+        960,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 730.35693359375
+      }
+     ],
+     "caveat": null
+    },
+    "SpectroMotion": {
+     "source": "DACN_HK261/results/SpectroMotion/output/3d-front-t/scene_1/test/ours_40000",
+     "render_size": [
+      [
+       960,
+       540
+      ]
+     ],
+     "views": 34,
+     "gt_check_psnr_min": 100.0,
+     "training_time_s": 107187,
+     "training_time_source": "logs/run_full tqdm over 4 resumed T4 sessions (0-11k, 11-17k, 17-34k, 34-40k); redone work excluded (111325 s with it)",
+     "fps_runs": [
+      {
+       "fps": 1.6159775197673845,
+       "mean_ms": 618.8204896216299,
+       "median_ms": 618.3280639648438,
+       "render_size": [
+        960,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 1007.39892578125
+      },
+      {
+       "fps": 1.6130707922577376,
+       "mean_ms": 619.9355941473269,
+       "median_ms": 619.6683044433594,
+       "render_size": [
+        960,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 1007.39892578125
+      },
+      {
+       "fps": 1.608011715771251,
+       "mean_ms": 621.8860162473193,
+       "median_ms": 621.8716125488281,
+       "render_size": [
+        960,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 1007.39892578125
+      }
+     ],
+     "caveat": null
+    },
+    "vigor_gs_viet_huynh": {
+     "source": "DACN_HK261/framework_run/vigor_gs_runs/3D-FRONT-T_scene_1_dai/full/test/ours_30000",
+     "render_size": [
+      [
+       960,
+       540
+      ]
+     ],
+     "views": 34,
+     "gt_check_psnr_min": 52.98772131678657,
+     "training_time_s": 4296,
+     "training_time_source": "log.txt tqdm: Phase I 3600 s + Phase II 696 s (plane fit excluded; Colab, GPU not logged)",
+     "fps_runs": [
+      {
+       "fps": 7.621732824537503,
+       "mean_ms": 131.20375943651388,
+       "median_ms": 131.17230224609375,
+       "render_size": [
+        960,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 1218.77490234375
+      },
+      {
+       "fps": 7.583201882921668,
+       "mean_ms": 131.87041772580613,
+       "median_ms": 131.83641815185547,
+       "render_size": [
+        960,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 1218.77490234375
+      },
+      {
+       "fps": 7.580909405355714,
+       "mean_ms": 131.9102955238492,
+       "median_ms": 131.89108276367188,
+       "render_size": [
+        960,
+        540
+       ],
+       "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+       "peak_vram_mb": 1218.77490234375
+      }
+     ],
+     "caveat": null
+    }
+   }
+  }
+ }
+}

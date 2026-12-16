@@ -1,0 +1,23 @@
+\thispagestyle{empty}
+\begingroup
+\SingleSpacing
+\begin{tikzpicture}[remember picture,overlay]
+  \coordinate (signature left) at ([xshift=30mm]current page.north west);
+  \begin{scope}[every node/.style={inner sep=0pt,outer sep=0pt}]
+    \node[anchor=base west,font=\bfseries\fontsize{31.5}{36}\selectfont]
+      at ([yshift=-62.5mm]signature left) {Instructor's Signature};
+
+    \node[anchor=base west,font=\fontsize{12.5}{17}\selectfont]
+      at ([yshift=-116mm]signature left)
+      {\rule{104mm}{.45pt}\hspace{6.4mm}Date:\hspace{1.5mm}\rule{40mm}{.45pt}};
+
+    \node[anchor=north west,align=left,font=\fontsize{12.5}{17}\selectfont]
+      at ([yshift=-129mm]signature left)
+      {\ReportSupervisorOne{} (Thesis Instructor)\\[2mm]
+        Associate Professor\\[2mm]
+        Faculty of Computer Science and Engineering};
+  \end{scope}
+\end{tikzpicture}
+\endgroup
+\null
+\clearpage

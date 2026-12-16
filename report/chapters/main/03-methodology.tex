@@ -1,0 +1,480 @@
+\chapter{Methodology}
+\label{chap:methodology}
+
+\begin{chapterabstract}
+This chapter presents the ExODE-GS framework with causal autoregressive refinement. It begins with an overview of the proposed framework and the data used for reconstruction and supervision. The chapter then introduces the interface and reflection Gaussian fields alongside their closed-form ODE-based motion modeling. Subsequently, it describes the two reconstruction phases, glass plane estimation and virtual camera construction before explaining how the two fields are composed through Fresnel-based blending. Finally, the chapter details the optimization and inference procedures, including the causal autoregressive refinement mechanism for improving temporal consistency.
+\end{chapterabstract}
+\section{Overview of the Proposed Approach}
+\label{sec:overview}
+
+The proposed framework, ExODE-GS with Causal Autoregressive Refinement, addresses motion interpolation in dynamic scenes containing glass surfaces. The framework decomposes the observed appearance into two independent representations: an interface Gaussian field $\mathcal{G}_{\mathrm{I}}$ and a reflection Gaussian field $\mathcal{G}_{\mathrm{R}}$. The interface field models the directly visible scene through the glass using 2D Gaussian Splatting (2DGS), while the reflection field represents the reflected scene using 3D Gaussian Splatting (3DGS). Both representations employ the explicit ODE-based motion formulation to model the continuous evolution of Gaussian primitives. As illustrated in Fig.~\ref{fig:vigor-pipeline}, the framework consists of two sequential reconstruction training phases, followed by a rendering procedure that combines both components through physics-guided composition and applies causal autoregressive refinement to improve the quality and temporal consistency of rendered frames.
+
+\begin{figure*}[!t]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/exode_gs_pipeline.png}
+    \caption[ExODE-GS framework]{Overview of the proposed ExODE-GS framework with causal autoregressive refinement, including two-phase training and rendering.}
+    \label{fig:vigor-pipeline}
+\end{figure*}
+
+\noindent\textbf{Phase I: Interface Reconstruction.}
+The first phase focuses on learning the directly visible scene while minimizing interference from reflected content. Given a sequence of reflection-removed images $I_t^{\mathrm{clean}}$ and their corresponding camera poses $C_t$, the framework optimizes the interface Gaussian field $\mathcal{G}_{\mathrm{I}}$ together with its ExODE-GS motion parameters $\Theta_{\mathrm{I}}=\{\mathbf{A},\mathbf{b},\boldsymbol{\omega},\boldsymbol{\kappa}\}$ for each Gaussian primitive. The interface field adopts a 2DGS representation to model surface geometry and appearance, while the explicit ODE formulation captures the continuous evolution of Gaussian primitives in terms of positions, rotations, and scales. The rendered direct image $B_t$, the scene seen through the glass, is compared with the reflection-removed image, and the Phase I objective has the form
+\begin{equation*}
+    \mathcal{L}_{\mathrm{I}}=\mathcal{L}_{\mathrm{rgb}}\bigl(B_t,I_t^{\mathrm{clean}}\bigr)+\text{surface, glass-mask, and motion terms},
+\end{equation*}
+where $\mathcal{L}_{\mathrm{rgb}}$ is the photometric loss of Equation~\eqref{eq:photometric-error}, which is used in all three training stages. The complete objective is given in Equation~\eqref{eq:interface-objective}. This phase provides an initial representation of the transmitted scene and its continuous motion while minimizing the influence of reflected content on the reconstructed geometry and appearance.
+
+\noindent\textbf{Phase II: Reflection Reconstruction.}
+After the interface field has been optimized, its Gaussians and motion parameters $\Theta_{\mathrm{I}}$ are frozen to preserve the reconstructed transmission component. The second phase introduces the reflection Gaussian field $\mathcal{G}_{\mathrm{R}}$, with independent ExODE-GS motion parameters $\Theta_{\mathrm{R}}$ of the same form as in Phase I. Unlike the interface field, which is rendered from the real camera $C_t$, the reflection field is rendered using a virtual camera $C_t^{\mathrm{v}}$ constructed by mirroring the real camera across the glass interface. This symmetric camera configuration provides a geometric interpretation of reflected observations, while the explicit ODE formulation models the continuous motion of reflected objects independently of the transmitted scene. The reflection field and its motion parameters are optimized using the original images $I_t$, which contain both reflected and transmitted content. The direct and reflection images are blended into the composite $I_t^{\mathrm{base}}$, the image before autoregressive refinement, and the Phase II objective has the form
+\begin{equation*}
+    \mathcal{L}_{\mathrm{R}}=\mathcal{L}_{\mathrm{rgb}}\bigl(I_t^{\mathrm{base}},I_t\bigr)+\text{motion regularization terms},
+\end{equation*}
+given in full in Equation~\eqref{eq:reflection-objective}.
+
+\noindent\textbf{Causal Autoregressive Refinement.}
+After the two reconstruction phases, the parameters of both Gaussian fields and their corresponding ExODE-GS motion parameters are frozen. A causal autoregressive refinement network is then trained separately to improve the reconstruction quality and temporal consistency of rendered frames. Given the composited image $I_t^{\mathrm{base}}$ at timestamp $t$ and a sequence of previously refined frames, a Convolutional Neural Network (CNN) predicts a residual correction:
+\begin{equation}
+    \Delta I_t =
+    f_{\theta}\left(
+    I_t^{\mathrm{base}},
+    \widehat{I}_{t-1},
+    \ldots,
+    \widehat{I}_{t-K}
+    \right),
+\end{equation}
+where $f_{\theta}$ denotes the refinement network and $K$ represents the number of previous refined frames. The final refined image is obtained through residual addition:
+\begin{equation}
+    \widehat{I}_t = I_t^{\mathrm{base}} + \Delta I_t.
+\end{equation}
+The refinement network is trained with the same photometric loss, $\mathcal{L}_{\mathrm{rgb}}(\widehat{I}_t,I_t)$, against the original images, while the Gaussian representations and motion parameters stay fixed. By incorporating temporal information without accessing future frames, this process aims to reduce reconstruction artifacts, recover missing visual details, and improve temporal consistency at intermediate timestamps.
+
+\section{Data}
+
+The data consist of image sequences in which reflections on glass overlap with objects visible through it. As the camera moves, both components change with the viewing angle. In real recordings, objects in front of and behind the glass can also move independently, causing the reflected and transmitted content to change differently over time. The three datasets cover real indoor recordings, outdoor driving sequences, and rendered indoor scenes.
+
+\begin{itemize}
+  \item \textbf{VSGD} contains real video sequences of glass surfaces with per-frame glass masks. The selected recordings include indoor storefronts where reflections of the surrounding environment overlap with objects on display behind the glass. They capture how this overlap changes as the camera moves.
+  \item \textbf{WayveScenes101}~\cite{zurn2024} is a dataset for novel view synthesis in autonomous driving. It contains outdoor scenes recorded by vehicle-mounted cameras and provides camera poses for each view. We use left-backward camera sequences with visible glass, such as storefronts observed from the street.
+  \item \textbf{3D-FRONT-T}~\cite{na2026} is a synthetic benchmark that extends 3D-FRONT with transparent objects such as glass panels and display cases in furnished interiors. The scenes are rendered in Blender, providing controlled views of objects seen through glass and of reflections on its surface.
+\end{itemize}
+Table~\ref{tab:data-summary} summarizes the prepared data. Figure~\ref{fig:data-examples} shows representative frames from the three datasets.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Number of scenes and RGB frames in the prepared data.}
+  \label{tab:data-summary}
+  \begin{tabular}{@{}lrrr@{}}
+    \toprule
+    Dataset & Scenes & RGB frames & Frames per scene\\
+    \midrule
+    VSGD & 6 & 1,587 & 100--601\\
+    WayveScenes101 & 7 & 1,400 & 200\\
+    3D-FRONT-T & 5 & 892 & 160--200\\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=\linewidth]{graphics/data-dataset-examples.jpg}
+  \caption[Dataset examples]{Representative frames from the three datasets. Each row shows an RGB frame, its glass mask overlaid in cyan, and the corresponding relative depth and surface normals estimated by DiffusionRenderer.}
+  \label{fig:data-examples}
+\end{figure}
+
+For VSGD, we use training RGB frames in COLMAP~\cite{schoenberger2016sfm} to estimate camera parameters and reconstruct sparse geometry. For WayveScenes101 and 3D-FRONT-T, we retain the provided camera calibration, reconstruct sparse geometry from training images only, and use the test camera parameters to specify the evaluation viewpoints. All methods compared on a given scene follow the same camera preparation protocol.
+
+We use relative depth and surface-normal estimates from DiffusionRenderer~\cite{liang2025} to inspect the scene layout and glass geometry. The surface-consistency loss in Eq.~\eqref{eq:surface-consistency} uses normals computed from the rendered depth. The reflection-removed images that serve as targets for interface reconstruction are generated with Dereflection Any Image (DAI)~\cite{hu2025dai}, applied only to the glass region given by the mask. We align the glass masks, reflection-removed images, and original RGB frames to the same undistorted COLMAP image grid. When resizing images, we scale the camera intrinsics accordingly.
+
+\section{Proposed Method}
+\label{sec:formulation}
+% Based on the viet_huynh branch: docs/implementation_details.md and
+% docs/implementation_notes.md, read on 22 November 2026.
+% The implementation document takes precedence where its choices differ
+% from the academic framework PDF, including plane extraction and glass maps.
+
+This section describes how the two Gaussian fields are constructed, trained, and combined. We use $\mathcal{G}_{\mathrm{I}}$ and $\mathcal{G}_{\mathrm{R}}$ for the interface and reflection fields introduced in Section~\ref{sec:overview}. Their geometry changes with time through separate ODE motion parameters. A planar glass interface relates the real camera to the reflected view, while a Fresnel-based weight controls the contribution of each rendered image.
+
+\subsection{Inputs and scene representation}
+
+For each training observation, the inputs are an original RGB image $I_t$, a reflection-removed image $I_t^{\mathrm{clean}}$, a calibrated camera $C_t$, and a glass mask $M_t$. The timestamp $t\in[0,1]$ identifies the observation within the sequence. The camera contains its intrinsics and world-to-camera transformation. The binary mask identifies glass pixels and provides supervision during interface reconstruction.
+
+The canonical fields store the scene before time-dependent motion. With $N_{\mathrm{I}}$ interface primitives and $N_{\mathrm{R}}$ reflection primitives, they are written as
+\begin{equation*}
+  \begin{aligned}
+    \mathcal{G}_{\mathrm{I}}^0
+      &= \{(\boldsymbol{\mu}_i,q_i,\mathbf{s}_i^{(2)},p_i,o_i,\mathbf{a}_i)\}_{i=1}^{N_{\mathrm{I}}},\\
+    \mathcal{G}_{\mathrm{R}}^0
+      &= \{(\boldsymbol{\mu}_j,q_j,\mathbf{s}_j^{(3)},o_j,\mathbf{a}_j)\}_{j=1}^{N_{\mathrm{R}}}.
+  \end{aligned}
+\end{equation*}
+Here $\boldsymbol{\mu}$ is a primitive center in world coordinates. The unit quaternion $q$ specifies its orientation. The positive scale vectors $\mathbf{s}^{(2)}$ and $\mathbf{s}^{(3)}$ contain two disk widths and three ellipsoid widths, respectively. The coefficients $\mathbf{a}$ describe view-dependent color using spherical harmonics.
+
+The interface uses oriented 2D Gaussian disks~\cite{huang2024}. We adopt the occupancy--opacity factorization from RT-Splatting~\cite{shi2026}. Each disk has geometric occupancy $p_i\in[0,1]$ and optical opacity $o_i\in[0,1]$. Occupancy describes whether a surface is present, while opacity describes how strongly it attenuates the appearance behind it. Their product is the effective opacity used to render the direct image,
+\begin{equation}
+  \widetilde{o}_i=p_i o_i.
+  \label{eq:interface-opacity}
+\end{equation}
+This factorization allows a glass surface to retain high occupancy and low opacity. Opaque objects can instead have both values high. Image reconstruction alone constrains their product, so additional surface and mask supervision is needed to distinguish their roles.
+
+The reflection field uses volumetric 3D Gaussian ellipsoids~\cite{kerbl2023}. Its primitives have their own centers, rotations, scales, opacity, and appearance. Together, these primitives represent the 3D geometry and appearance of objects whose reflections are visible on the glass surface.
+
+\subsection{Time-dependent ODE Gaussian Splatting}
+\label{sec:ode-gs}
+
+Each Gaussian field employs an independent set of motion parameters based on the explicit ODE formulation of our framework. Following the ODE-based modeling of Gaussian dynamics~\cite{wang2026,chen2018}, the continuous evolution of Gaussian positions, rotations, and scales is described by ordinary differential equations. Instead of learning these dynamics with a network, every Gaussian follows simple equations whose solutions are available in closed form. The motion state of Gaussian $i$ consists of four parameters:
+\begin{equation*}
+  \Theta_i=\left\{\mathbf{A}_i,\mathbf{b}_i,\boldsymbol{\omega}_i,\boldsymbol{\kappa}_i\right\}.
+\end{equation*}
+Here, $\mathbf{A}_i\in\mathbb{R}^{3\times3}$ controls the linear center dynamics, $\mathbf{b}_i\in\mathbb{R}^{3}$ controls the translational drift, $\boldsymbol{\omega}_i\in\mathbb{R}^{3}$ controls the angular velocity, and $\boldsymbol{\kappa}_i$ controls the logarithmic anisotropic scale rate. The vector $\boldsymbol{\kappa}_i$ specifies one log-scale rate along each local axis, with two in-plane rates for an interface disk and three rates for a reflection ellipsoid. The interface and reflection fields keep separate motion states, $\Theta_{\mathrm{I}}$ and $\Theta_{\mathrm{R}}$. Throughout, $t\in[0,1]$ denotes normalized time. For a square matrix $\mathbf{X}$, the matrix exponential is $e^{\mathbf{X}}=\sum_{n=0}^{\infty}\mathbf{X}^n/n!$ (Appendix~\ref{app:ode-linear}). The symbols $\boldsymbol{\mu}_i^0$, $\mathbf{R}_i^0$, and $\mathbf{s}_i^0$ are the canonical center, rotation matrix, and scale of Gaussian $i$. All motion parameters are initialized to zero, so every Gaussian starts static at its canonical state.
+
+\subsubsection{Center motion}
+Let $\boldsymbol{\delta}_i(t)=\boldsymbol{\mu}_i(t)-\boldsymbol{\mu}_i^0$ be the displacement of Gaussian $i$ from its canonical center. This displacement satisfies the following affine ODE:
+\begin{equation}
+  \frac{d\boldsymbol{\delta}_i(t)}{dt}=\mathbf{A}_i\boldsymbol{\delta}_i(t)+\mathbf{b}_i,
+  \qquad
+  \boldsymbol{\delta}_i(0)=\mathbf{0}.
+  \label{eq:ode-center}
+\end{equation}
+The matrix $\mathbf{A}_i$ makes the velocity depend linearly on the current displacement, so the trajectory can rotate, stretch, or contract, and $\mathbf{b}_i$ is the initial velocity. When $\mathbf{A}_i=\mathbf{0}$, the Gaussian moves along a straight line with constant velocity $\mathbf{b}_i$.
+
+The displacement $\boldsymbol{\delta}_i(t)$ has three components, one along each spatial axis. We append a fourth component fixed at $1$ to form the state $\mathbf{y}_i(t)=[\boldsymbol{\delta}_i(t)^\top,1]^\top\in\mathbb{R}^4$. Equation~\eqref{eq:ode-center} then becomes a linear system in this four-component state with the $4\times4$ coefficient matrix below. Its matrix exponential gives the displacement $\mathbf{q}_i(t)$ in the top-right block. Adding this displacement to the canonical center gives the center at time $t$ (Appendix~\ref{app:ode-center}):
+\begin{equation}
+  \exp\!\left(t
+  \begin{bmatrix}
+    \mathbf{A}_i & \mathbf{b}_i\\
+    \mathbf{0}^{\top} & 0
+  \end{bmatrix}\right)
+  =
+  \begin{bmatrix}
+    \mathbf{M}_i(t) & \mathbf{q}_i(t)\\
+    \mathbf{0}^{\top} & 1
+  \end{bmatrix},
+  \qquad
+  \boldsymbol{\mu}_i(t)=\boldsymbol{\mu}_i^0+\mathbf{q}_i(t),
+  \label{eq:ode-position-solution}
+\end{equation}
+where $\mathbf{0}$ is the zero vector, $\mathbf{M}_i(t)=e^{t\mathbf{A}_i}$, and $\mathbf{q}_i(t)=t\mathbf{b}_i+\frac{t^2}{2!}\mathbf{A}_i\mathbf{b}_i+\frac{t^3}{3!}\mathbf{A}_i^2\mathbf{b}_i+\cdots$ is the displacement accumulated by the drift. The implementation reads $\mathbf{q}_i(t)$ from one $4\times4$ matrix exponential~\cite{vanloan1978} rather than from the closed form $\mathbf{A}_i^{-1}(e^{t\mathbf{A}_i}-\mathbf{I}_3)\mathbf{b}_i$, which fails when $\mathbf{A}_i$ is singular, as it is at initialization.
+
+\subsubsection{Rotation}
+A Gaussian that turns with angular velocity $\boldsymbol{\omega}_i$ changes each of its local axes $\mathbf{v}$ at the rate $\boldsymbol{\omega}_i\times\mathbf{v}$. With the skew-symmetric matrix $[\boldsymbol{\omega}_i]_{\times}$, defined by $[\boldsymbol{\omega}_i]_{\times}\mathbf{v}=\boldsymbol{\omega}_i\times\mathbf{v}$, the rotation matrix, whose columns are these axes, satisfies the following ODE:
+\begin{equation}
+  \frac{d\mathbf{R}_i(t)}{dt}=[\boldsymbol{\omega}_i]_{\times}\mathbf{R}_i(t),
+  \quad
+  \mathbf{R}_i(0)=\mathbf{R}_i^0
+  \qquad\Longrightarrow\qquad
+  \mathbf{R}_i(t)=e^{t[\boldsymbol{\omega}_i]_{\times}}\mathbf{R}_i^0.
+  \label{eq:ode-rotation}
+\end{equation}
+The matrix $e^{t[\boldsymbol{\omega}_i]_{\times}}$ is a rotation by the angle $t\|\boldsymbol{\omega}_i\|_2$ about the axis $\boldsymbol{\omega}_i/\|\boldsymbol{\omega}_i\|_2$ (Appendix~\ref{app:ode-rotation}), so $\mathbf{R}_i(t)$ remains a valid rotation that turns at constant speed. The implementation stores orientations as unit quaternions, evaluates this rotation in closed form with Rodrigues' formula, and composes it with the canonical orientation by a quaternion product. For small angles, a Taylor expansion keeps the gradient finite at $\boldsymbol{\omega}_i=\mathbf{0}$.
+
+\subsubsection{Scale}
+Each width of the Gaussian changes at a rate proportional to its current value:
+\begin{equation}
+  \frac{d\mathbf{s}_i(t)}{dt}=\boldsymbol{\kappa}_i\odot\mathbf{s}_i(t),
+  \quad
+  \mathbf{s}_i(0)=\mathbf{s}_i^0
+  \qquad\Longrightarrow\qquad
+  \mathbf{s}_i(t)=\mathbf{s}_i^0\odot e^{t\boldsymbol{\kappa}_i},
+  \label{eq:ode-scale}
+\end{equation}
+where $\odot$ denotes element-wise multiplication and the exponential acts element-wise (Appendix~\ref{app:ode-scale}). Equivalently, $\log\mathbf{s}_i(t)=\log\mathbf{s}_i^0+t\boldsymbol{\kappa}_i$, so $\boldsymbol{\kappa}_i$ is the log-scale rate, and every width stays positive for all $t$. For a reflection ellipsoid, the rasterizer receives the following covariance:
+\begin{equation}
+  \boldsymbol{\Sigma}_i(t)=\mathbf{R}_i(t)\,\operatorname{diag}\!\left(\mathbf{s}_i(t)\right)^{2}\mathbf{R}_i(t)^{\top}.
+  \label{eq:ode-covariance}
+\end{equation}
+An interface disk uses its two in-plane scales, and the third column of $\mathbf{R}_i(t)$ is its normal.
+
+\subsubsection{Time-dependent fields}
+Occupancy, opacity, and appearance coefficients remain canonical parameters and do not change with time. To render a frame with timestamp $t$, Equations~\eqref{eq:ode-position-solution}, \eqref{eq:ode-rotation}, and~\eqref{eq:ode-scale} are applied to every Gaussian. This gives the following time-dependent fields:
+\begin{equation*}
+  \begin{aligned}
+    \mathcal{G}_{\mathrm{I}}(t)
+      &= \mathcal{M}_{\Theta_{\mathrm{I}}}
+         (\mathcal{G}_{\mathrm{I}}^0,t),\\
+    \mathcal{G}_{\mathrm{R}}(t)
+      &= \mathcal{M}_{\Theta_{\mathrm{R}}}
+         (\mathcal{G}_{\mathrm{R}}^0,t).
+  \end{aligned}
+\end{equation*}
+Here, $\mathcal{M}_{\Theta}$ denotes the operation of evaluating the Gaussian parameters at timestamp $t$ using their explicit ODE solutions. The moved centers, rotations, and scales are passed to the rasterizers in place of the canonical ones. All updates are evaluated in closed form, so no iterative ODE solver is needed during training or rendering. The stability of the motion depends on the magnitudes of $\mathbf{A}$, $\mathbf{b}$, $\boldsymbol{\omega}$, and $\boldsymbol{\kappa}$, which motivates the regularizers $\mathcal{L}_{\mathrm{ode}}$ and $\mathcal{L}_{\mathrm{scale}}$ in Equation~\eqref{eq:ode-regularizers}. The two fields maintain independent motion parameters, allowing reflected and transmitted objects to follow different trajectories. This continuous-time formulation enables both Gaussian fields to be evaluated directly at unobserved intermediate timestamps.
+
+\subsubsection{Motion regularization}
+Large motion parameters can move a Gaussian far from its canonical state or let its scale grow without bound. We therefore use two regularization losses for each field:
+\begin{equation}
+  \begin{aligned}
+    \mathcal{L}_{\mathrm{ode}}
+      &=\frac{1}{N}\sum_{i=1}^{N}
+          \Bigl(\lambda_{\mathbf{A}}\|\mathbf{A}_i\|_F^2
+          +\lambda_{\mathbf{b}}\|\mathbf{b}_i/\rho\|_2^2
+          +\lambda_{\boldsymbol{\omega}}\|\boldsymbol{\omega}_i\|_2^2
+          +\lambda_{\boldsymbol{\kappa}}\|\boldsymbol{\kappa}_i\|_2^2\Bigr),\\
+    \mathcal{L}_{\mathrm{scale}}
+      &=\frac{1}{N}\sum_{i=1}^{N}
+          \max\Bigl(0,\bigl\|\log\bigl(\mathbf{s}_i(t)/\rho\bigr)\bigr\|_\infty-s_{\max}\Bigr)^2.
+  \end{aligned}
+  \label{eq:ode-regularizers}
+\end{equation}
+Here, each sum averages over the $N$ Gaussians of the field, with $N=N_{\mathrm{I}}$ for the interface and $N=N_{\mathrm{R}}$ for the reflection. The scene size is given by the camera-cluster radius $\rho$, which is 1.1 times the largest distance from a camera center to the mean camera position.
+
+The loss $\mathcal{L}_{\mathrm{ode}}$ contains one term for each motion parameter of Gaussian $i$:
+\begin{itemize}
+  \item $\|\mathbf{A}_i\|_F^2$ is the squared Frobenius norm, i.e., the sum of the squares of the nine entries of $\mathbf{A}_i$;
+  \item $\|\mathbf{b}_i/\rho\|_2^2$ is the squared length of the drift, measured relative to the scene size;
+  \item $\|\boldsymbol{\omega}_i\|_2^2$ and $\|\boldsymbol{\kappa}_i\|_2^2$ are the squared lengths of the angular velocity and of the scale rate.
+\end{itemize}
+The nonnegative constants $\lambda_{\mathbf{A}}$, $\lambda_{\mathbf{b}}$, $\lambda_{\boldsymbol{\omega}}$, and $\lambda_{\boldsymbol{\kappa}}$ set the strength of each term. Many motions fit the training frames equally well, and $\mathcal{L}_{\mathrm{ode}}$ favors the smallest, which keeps static content static and avoids unstable trajectories between the training timestamps. As a soft penalty, it still allows large motion when the images contain it. Dividing the drift by $\rho$ makes the penalty independent of the scene size, so the same weights apply to small and large scenes.
+
+$\mathcal{L}_{\mathrm{scale}}$ guards against Gaussians whose size explodes or collapses. Since the scale changes exponentially with time, a Gaussian can grow until it covers much of the image or shrink until it disappears. In the loss, $\mathbf{s}_i(t)/\rho$ contains the widths of Gaussian $i$ along its axes at timestamp $t$, relative to the scene size. Taking the logarithm treats growth and shrinkage alike. Only widths beyond the threshold $s_{\max}$ are penalized, so Gaussians of normal size are unaffected. Both terms are added for $\Theta_{\mathrm{I}}$ in Phase I after the static warm-up and for $\Theta_{\mathrm{R}}$ in Phase II, as in Equation~\eqref{eq:reflection-objective}.
+
+\subsection{Phase I: interface reconstruction}
+
+The first phase learns the direct appearance from clean targets. At timestamp $t$, the time-dependent interface field is rendered through the real camera,
+\begin{equation*}
+  B_t=\mathcal{R}_{\mathrm{2D}}\bigl(\mathcal{G}_{\mathrm{I}}(t),C_t\bigr).
+\end{equation*}
+The operator $\mathcal{R}_{\mathrm{2D}}$ is the differentiable 2DGS rasterizer, and $B_t$ is the direct image, the scene seen through the glass.
+
+In this first pass, the appearance pass, disks are composited with the effective opacity $\widetilde{o}_i=p_i o_i$ (Eq.~\eqref{eq:interface-opacity}). A glass disk with high occupancy but low optical opacity therefore contributes little to $B_t$, and the scene behind the glass remains visible.
+
+The second pass, the surface pass, composites the same disks with occupancy $p_i$ in place of $\widetilde{o}_i$. Glass disks, which have high occupancy, now block the ray despite their low opacity. This pass therefore recovers the first surface encountered by the camera, including transparent glass, rather than the scene seen through it. It produces surface coverage $A_t^{\mathrm{s}}$, depth $D_t^{\mathrm{s}}$, and a normal map $N_t^{\mathrm{s}}$. With the disks sorted from front to back along the ray of pixel $\mathbf{u}$, the contribution of disk $i$ in this pass and the coverage are
+\begin{equation}
+  w_{i,t}^{\mathrm{s}}(\mathbf{u})
+    =p_i\,G_i(\mathbf{u})\prod_{j<i}\bigl(1-p_j\,G_j(\mathbf{u})\bigr),
+  \qquad
+  A_t^{\mathrm{s}}(\mathbf{u})
+    =\sum_i w_{i,t}^{\mathrm{s}}(\mathbf{u}),
+  \label{eq:surface-coverage}
+\end{equation}
+where $G_i(\mathbf{u})$ is the value of the Gaussian of disk $i$ at the ray intersection (Eq.~\eqref{eq:gaussian-2d}). The coverage measures how much of the ray is blocked by a surface, including glass, while the depth and normal give the distance to that surface and its orientation. Compositing the optical opacity $o_i$ with the same weights gives the opacity of the first surface, $O_t^{\mathrm{s}}$, and the glass map $g_t$,
+\begin{equation}
+  O_t^{\mathrm{s}}(\mathbf{u})
+    =\sum_i w_{i,t}^{\mathrm{s}}(\mathbf{u})o_i,
+  \qquad
+  g_t(\mathbf{u})
+    =\operatorname{clip}_{[0,1]}\bigl(1-O_t^{\mathrm{s}}(\mathbf{u})\bigr).
+  \label{eq:glass-map}
+\end{equation}
+Glass has high coverage but low opacity, so $g_t$ is high on glass and low on opaque surfaces. Where the ray meets no surface, $O_t^{\mathrm{s}}$ is also small, so $g_t$ can be high outside the glass. The glass-mask term in Equation~\eqref{eq:interface-objective} penalizes these false detections.
+
+For RGB images $A$ and $B$ on the evaluated pixel domain $\Omega$, the image objective is
+\begin{equation}
+  \begin{aligned}
+    \ell_1(A,B)&=\frac{1}{3|\Omega|}
+      \sum_{\mathbf{u}\in\Omega}\|A(\mathbf{u})-B(\mathbf{u})\|_1,\\
+    \mathcal{L}_{\mathrm{rgb}}(A,B)
+      &=(1-\lambda_{\mathrm{ssim}})\ell_1(A,B)
+        +\lambda_{\mathrm{ssim}}\bigl(1-\operatorname{SSIM}(A,B)\bigr).
+  \end{aligned}
+  \label{eq:photometric-error}
+\end{equation}
+The $\ell_1$ term measures the mean absolute difference across all evaluated pixels and the three RGB channels. The structural similarity index measure (SSIM) compares the images in terms of local luminance, contrast, and structure. The coefficient $\lambda_{\mathrm{ssim}}\in[0,1]$ controls the relative weight of the pixel-wise error and the SSIM term.
+
+The surface-consistency loss $\mathcal{L}_{\mathrm{surf}}$ encourages the rendered surface normals to align with a reference normal map. In the formulation with a normal prior, $N_t^{\mathrm{D}}(\mathbf{u})$ denotes the prior normal estimated by DiffusionRenderer during data preparation at pixel $\mathbf{u}$ in frame $t$. The loss is
+\begin{equation}
+  \mathcal{L}_{\mathrm{surf}}
+    =\frac{1}{|\Omega|}\sum_{\mathbf{u}\in\Omega}
+       \overline{A}_t^{\mathrm{s}}(\mathbf{u})
+       \left[1-N_t^{\mathrm{s}}(\mathbf{u})^{\mathsf{T}}
+                    N_t^{\mathrm{D}}(\mathbf{u})\right].
+  \label{eq:surface-consistency}
+\end{equation}
+At pixel $\mathbf{u}$, $N_t^{\mathrm{s}}(\mathbf{u})$ is the normal rendered in the surface pass, and $\overline{A}_t^{\mathrm{s}}(\mathbf{u})$ is the corresponding surface coverage. The bar indicates that the coverage weight is held fixed during backpropagation. The dot product $N_t^{\mathrm{s}}(\mathbf{u})^{\mathsf{T}}N_t^{\mathrm{D}}(\mathbf{u})$ measures agreement between the rendered and reference normals.
+
+The binary cross-entropy $\operatorname{BCE}(g_t,M_t)$ compares the glass map with the glass mask at every pixel, pushing $g_t$ toward one on glass and toward zero elsewhere. This term gives glass disks high occupancy and low opacity. The occupancy penalty is the mean occupancy of the set $\mathcal{V}_t$ of disks visible in frame $t$. It lowers the occupancy of disks that no surface requires, so that spurious surfaces do not appear in the surface pass. Together, the principal Phase I terms are
+\begin{equation}
+  \begin{aligned}
+    \mathcal{L}_{\mathrm{I}}
+      ={}&\mathcal{L}_{\mathrm{rgb}}(B_t,I_t^{\mathrm{clean}})
+         +\lambda_{\mathrm{s}}\mathcal{L}_{\mathrm{surf}}\\
+       &+\lambda_{\mathrm{g}}\operatorname{BCE}(g_t,M_t)
+         +\frac{\lambda_{\mathrm{p}}}{|\mathcal{V}_t|}
+           \sum_{i\in\mathcal{V}_t}p_i.
+  \end{aligned}
+  \label{eq:interface-objective}
+\end{equation}
+The weights $\lambda_{\mathrm{s}}$, $\lambda_{\mathrm{g}}$, and $\lambda_{\mathrm{p}}$ balance these terms against the image term $\mathcal{L}_{\mathrm{rgb}}$. Early in training the disks are still scattered, so their normals and glass map carry no meaning. The terms $\mathcal{L}_{\mathrm{surf}}$, $\operatorname{BCE}(g_t,M_t)$, and the occupancy penalty are therefore added only after $\mathcal{L}_{\mathrm{rgb}}$ has formed a coarse scene. Motion is delayed for a similar reason. If the canonical field and its motion were learned together from the start, errors in the canonical geometry could be absorbed by moving the Gaussians. A static warm-up first fixes the canonical scene, so that the motion, added later with its regularizers $\mathcal{L}_{\mathrm{ode}}+\lambda_{\mathrm{scale}}\mathcal{L}_{\mathrm{scale}}$ (Equation~\eqref{eq:ode-regularizers}), only explains what changes over time. At the end of Phase I, the interface field and its motion are frozen.
+
+\subsection{Glass geometry and the virtual camera}
+
+Rendering the reflection requires knowing where the glass lies, since the reflected scene is seen through a camera mirrored across it. We model the glass as a single dominant plane,
+\begin{equation*}
+  \Pi=\{\mathbf{x}\in\mathbb{R}^3:
+        \mathbf{n}^{\mathsf{T}}\mathbf{x}+d=0\},
+  \qquad \|\mathbf{n}\|_2=1.
+\end{equation*}
+Here $\mathbf{n}$ is the plane normal and $d$ is its signed offset. The plane is estimated from the frozen interface field, using only points that reliably lie on the glass. A pixel is kept if it lies inside the glass mask and the surface pass both detects a surface there and identifies it as glass, that is, its coverage $A_t^{\mathrm{s}}$ and glass map $g_t$ are high. Each kept pixel is lifted to 3D by following its viewing ray to the rendered surface depth $D_t^{\mathrm{s}}$, and a plane is fitted robustly to the resulting points from all training views.
+
+A point $\mathbf{x}$ lies at signed distance $\mathbf{n}^{\mathsf{T}}\mathbf{x}+d$ from the plane. Its mirror image is obtained by moving it twice this distance against the normal,
+\begin{equation*}
+  \mathbf{x}'
+    =\mathbf{x}-2\bigl(\mathbf{n}^{\mathsf{T}}\mathbf{x}+d\bigr)\mathbf{n}
+    =\bigl(\mathbf{I}_3-2\mathbf{n}\mathbf{n}^{\mathsf{T}}\bigr)\mathbf{x}-2d\mathbf{n},
+\end{equation*}
+where $\mathbf{I}_3$ is the three-dimensional identity. Writing this map in homogeneous coordinates, $(\mathbf{x}',1)=\mathbf{H}_{\Pi}(\mathbf{x},1)$, gives the reflection matrix
+\begin{equation}
+  \mathbf{H}_{\Pi}=
+  \begin{bmatrix}
+    \mathbf{I}_3-2\mathbf{n}\mathbf{n}^{\mathsf{T}} & -2d\mathbf{n}\\
+    \mathbf{0}^{\mathsf{T}} & 1
+  \end{bmatrix}.
+  \label{eq:plane-reflection-transform}
+\end{equation}
+The block $\mathbf{I}_3-2\mathbf{n}\mathbf{n}^{\mathsf{T}}$ reverses the component of a point along the normal and keeps the components parallel to the plane, which is a mirror through a plane passing through the origin. The column $-2d\mathbf{n}$ shifts the result because the actual plane lies at offset $d$ from the origin. The block $\mathbf{I}_3-2\mathbf{n}\mathbf{n}^{\mathsf{T}}$ leaves the two directions in the plane unchanged and flips the normal, so its determinant is $1\cdot1\cdot(-1)=-1$ and the reflection reverses coordinate handedness, as a mirror turns a right hand into a left hand. Consequently, the virtual view must reflect the full camera transformation rather than only moving the camera center.
+
+Let $\mathbf{W}_t$ map world points to real-camera coordinates. The virtual world-to-camera matrix and its center are
+\begin{equation}
+  \mathbf{W}_t^{\mathrm{v}}=\mathbf{W}_t\mathbf{H}_{\Pi},
+  \qquad
+  \mathbf{c}_t^{\mathrm{v}}
+    =\mathbf{c}_t-2(\mathbf{n}^{\mathsf{T}}\mathbf{c}_t+d)\mathbf{n}.
+  \label{eq:virtual-camera}
+\end{equation}
+Since $\mathbf{W}_t^{\mathrm{v}}\mathbf{x}=\mathbf{W}_t(\mathbf{H}_{\Pi}\mathbf{x})$, viewing an object from the virtual camera gives the same image as viewing its mirror image from the real camera. The reflection field can therefore keep reflected objects at their real positions, on the camera side of the glass, and its rendering is aligned pixel by pixel with the direct image without any flipping. The virtual center $\mathbf{c}_t^{\mathrm{v}}$ also gives the direction from which each reflected Gaussian is seen, which determines its view-dependent color.
+
+\subsection{Phase II: reflection and optical composition}
+
+The sparse reconstruction contains points of the scene seen through the glass, but no points of the reflected objects. These objects lie on the camera side of the glass and appear in the images only as mirror images, so they cannot be matched at their real positions. The reflection field is therefore initialized with points sampled around the cameras on the camera side of the plane, and its geometry, appearance, and motion are learned from the original images. It is rendered from the virtual camera given by the frozen plane,
+\begin{equation*}
+  C_t^{\mathrm{v}}=\mathcal{V}(C_t,\Pi),
+  \qquad
+  R_t=\mathcal{R}_{\mathrm{3D}}
+       \bigl(\mathcal{G}_{\mathrm{R}}(t),C_t^{\mathrm{v}}\bigr).
+\end{equation*}
+where $\mathcal{V}$ mirrors the real camera across the plane as in Equation~\eqref{eq:virtual-camera}, $\mathcal{R}_{\mathrm{3D}}$ is the 3DGS rasterizer, and $R_t$ is the reflection image at time $t$.
+
+The fraction of light reflected by the glass depends on the viewing angle. For a pixel ray with unit direction $\mathbf{r}_t(\mathbf{u})$ and $\cos\theta_t(\mathbf{u})=|\mathbf{n}^{\mathsf{T}}\mathbf{r}_t(\mathbf{u})|$, Schlick's approximation~\cite{schlick1994} gives
+\begin{equation}
+  F_t(\mathbf{u})=F_0+(1-F_0)\bigl(1-\cos\theta_t(\mathbf{u})\bigr)^5,
+  \label{eq:fresnel-weight}
+\end{equation}
+which is low when the glass is viewed head-on and rises toward grazing angles. The base reflectance $F_0$ starts from $0.04$, the value for an air--glass interface, and is learned per scene in Phase II.
+
+The mixing weight combines two factors: the glass map decides where a reflection can appear, and the Fresnel term decides how strong it is. The two rendered images are then blended pixel by pixel,
+\begin{equation}
+  \alpha_t(\mathbf{u})=g_t(\mathbf{u})\,F_t(\mathbf{u}),
+  \label{eq:adjusted-weight}
+\end{equation}
+\begin{equation}
+  I_t^{\mathrm{base}}(\mathbf{u})
+    =\bigl(1-\alpha_t(\mathbf{u})\bigr)B_t(\mathbf{u})
+      +\alpha_t(\mathbf{u})R_t(\mathbf{u}).
+  \label{eq:composite-image}
+\end{equation}
+On glass, each pixel mixes the scene behind the glass with the reflected scene, with more reflection at grazing angles. Outside the glass, the glass map is close to zero, so $\alpha_t\approx0$ and the composite is simply the direct image. Unlike the effective opacity $p_i o_i$, which acts on single disks inside the direct renderer and makes the glass transparent, $\alpha_t$ blends the two rendered images and sets the strength of the reflection.
+
+Phase II minimizes
+\begin{equation}
+  \mathcal{L}_{\mathrm{R}}
+    =\mathcal{L}_{\mathrm{rgb}}(I_t^{\mathrm{base}},I_t)
+      +\mathcal{L}_{\mathrm{ode}}
+      +\lambda_{\mathrm{scale}}\mathcal{L}_{\mathrm{scale}}.
+  \label{eq:reflection-objective}
+\end{equation}
+The direct image is frozen and already explains the scene behind the glass, so the composite can match the original image $I_t$ only if $R_t$ supplies what $B_t$ lacks, namely the reflection. The image term therefore drives the reflection field to explain the reflected content, while $\mathcal{L}_{\mathrm{ode}}$ and $\mathcal{L}_{\mathrm{scale}}$ (Equation~\eqref{eq:ode-regularizers}) regularize its motion as in Phase I. Phase II updates the reflection Gaussians, $\Theta_{\mathrm{R}}$, and $F_0$, and keeps the interface field and the glass plane fixed.
+
+\subsection{Causal autoregressive refinement}
+\label{sec:refinement}
+
+The composite $I_t^{\mathrm{base}}$ is rendered for each frame independently, so the remaining errors of the two fields, such as blur or missing detail, vary from frame to frame and appear as flicker. A refiner corrects these errors using the frames already produced. The frames are processed in time order, and each composite is refined with the $K$ most recent refined outputs,
+\begin{equation}
+  \widehat{I}_t
+    =I_t^{\mathrm{base}}
+     +f_\theta\bigl(I_t^{\mathrm{base}},\,\mathcal{W}_t(\widehat{I}_{t-1}),\ldots,\mathcal{W}_t(\widehat{I}_{t-K})\bigr),
+  \label{eq:refinement}
+\end{equation}
+where $f_\theta$ is a convolutional network with weights $\theta$, and $\mathcal{W}_t$ aligns an earlier output with frame $t$.
+
+Because the camera and the objects move between frames, an earlier output does not line up with frame $t$ pixel by pixel. It is therefore warped along the optical flow $\mathbf{F}_{t\to t-k}$ from the composite $I_t^{\mathrm{base}}$ to the composite $I_{t-k}^{\mathrm{base}}$,
+\begin{equation}
+  \mathcal{W}_t(\widehat{I}_{t-k})(\mathbf{u})
+    =\widehat{I}_{t-k}\bigl(\mathbf{u}+\mathbf{F}_{t\to t-k}(\mathbf{u})\bigr),
+  \label{eq:refinement-warp}
+\end{equation}
+where $\mathbf{u}$ is a pixel of frame $t$ and $\mathbf{F}_{t\to t-k}(\mathbf{u})$ tells how far the content at $\mathbf{u}$ has moved since frame $t-k$. Each pixel of frame $t$ thus reads its color from where the same content was in the earlier output. After warping, a pixel shows the same object in the current composite and in its history, so the network can reuse details already recovered in earlier frames and keep each object's color stable over time, which reduces flicker.
+
+The refiner is trained after Phase II, with all Gaussian, motion, and blending parameters frozen. Only $\theta$ is updated, by minimizing the photometric loss of Equation~\eqref{eq:photometric-error} over the training frames,
+\begin{equation}
+  \min_{\theta}\;\sum_{t\in\mathcal{T}_{\mathrm{train}}}
+    \mathcal{L}_{\mathrm{rgb}}\bigl(\widehat{I}_t,I_t\bigr),
+  \label{eq:refinement-objective}
+\end{equation}
+where $\mathcal{T}_{\mathrm{train}}$ is the set of training timestamps and $\widehat{I}_t$ is given by Equation~\eqref{eq:refinement}.
+
+% Section "Optimization and Inference" is hidden; delete \iffalse and the matching \fi to show it again.
+\iffalse
+\subsection{Optimization and Inference}
+\label{sec:optimization-inference}
+
+Training runs in three stages, Phase I, Phase II, and refinement, each keeping the parameters of the earlier stages fixed. Table~\ref{tab:loss-summary} summarizes their objectives.
+
+\begin{table}[!htbp]
+  \centering
+  \small
+  \caption{Training objectives of the three stages. Each objective is averaged over the training frames. Parameters learned in an earlier stage are frozen in the later stages.}
+  \label{tab:loss-summary}
+  \begin{tabular}{@{}lllp{3.3cm}l@{}}
+    \toprule
+    Stage & Objective & Image term & Regularization terms & Updated\\
+    \midrule
+    Phase I & $\mathcal{L}_{\mathrm{I}}$, Eq.~\eqref{eq:interface-objective} & $\mathcal{L}_{\mathrm{rgb}}(B_t,I_t^{\mathrm{clean}})$ & $\mathcal{L}_{\mathrm{surf}}$, $\operatorname{BCE}(g_t,M_t)$, occupancy penalty, $\mathcal{L}_{\mathrm{ode}}$, $\mathcal{L}_{\mathrm{scale}}$ & $\mathcal{G}_{\mathrm{I}}^0$, $\Theta_{\mathrm{I}}$\\
+    \midrule
+    Phase II & $\mathcal{L}_{\mathrm{R}}$, Eq.~\eqref{eq:reflection-objective} & $\mathcal{L}_{\mathrm{rgb}}(I_t^{\mathrm{base}},I_t)$ & $\mathcal{L}_{\mathrm{ode}}$, $\mathcal{L}_{\mathrm{scale}}$ & $\mathcal{G}_{\mathrm{R}}^0$, $\Theta_{\mathrm{R}}$, $F_0$\\
+    \midrule
+    Refinement & Eq.~\eqref{eq:refinement} & $\mathcal{L}_{\mathrm{rgb}}(\widehat{I}_t,I_t)$ & none & $\theta$\\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsubsection{Phase I}
+Phase I minimizes $\mathcal{L}_{\mathrm{I}}$ and updates every parameter of the interface field: the canonical centers, rotations, scales, occupancies, opacities, and colors in $\mathcal{G}_{\mathrm{I}}^0$, together with the motion parameters $\Theta_{\mathrm{I}}$. Each term of $\mathcal{L}_{\mathrm{I}}$ mainly shapes a different group. The image term reaches all of them through $B_t$, but it constrains occupancy and opacity only through their product $p_i o_i$. The surface term acts on the geometry seen by the surface pass, namely the centers, rotations, and occupancies. The glass-mask term separates occupancy from opacity, and the occupancy penalty lowers the occupancy of disks that no surface requires. Rasterization and the closed-form ODE solutions are differentiable, so the loss also reaches each motion parameter of Gaussian $i$ through the quantity that this parameter moves:
+\begin{equation*}
+  \begin{aligned}
+    \mathcal{L}_{\mathrm{I}}
+      &\longrightarrow B_t
+      \longrightarrow \boldsymbol{\mu}_i(t)
+      \longrightarrow (\mathbf{A}_i,\mathbf{b}_i),\\
+    \mathcal{L}_{\mathrm{I}}
+      &\longrightarrow B_t
+      \longrightarrow \mathbf{R}_i(t)
+      \longrightarrow \boldsymbol{\omega}_i,\\
+    \mathcal{L}_{\mathrm{I}}
+      &\longrightarrow B_t
+      \longrightarrow \mathbf{s}_i(t)
+      \longrightarrow \boldsymbol{\kappa}_i.
+  \end{aligned}
+\end{equation*}
+The canonical field and its motion are therefore learned together, with the canonical field fitted alone during the static warm-up.
+
+\subsubsection{Phase II}
+After Phase I, the interface field, $\Theta_{\mathrm{I}}$, and the glass plane $\Pi$ are frozen. Phase II minimizes $\mathcal{L}_{\mathrm{R}}$ and updates every parameter of the reflection field: the canonical centers, rotations, scales, opacities, and colors in $\mathcal{G}_{\mathrm{R}}^0$, together with the motion parameters $\Theta_{\mathrm{R}}$ and the base reflectance $F_0$. Unlike Phase I, the image term reaches the reflection field only through the composite of Equation~\eqref{eq:composite-image}. With the weight $\alpha_t$ held fixed, the gradient with respect to the reflection image is
+\begin{equation}
+  \frac{\partial\mathcal{L}_{\mathrm{rgb}}}{\partial R_t(\mathbf{u})}
+  =\alpha_t(\mathbf{u})\,
+   \frac{\partial\mathcal{L}_{\mathrm{rgb}}}{\partial I_t^{\mathrm{base}}(\mathbf{u})}.
+  \label{eq:reflection-image-gradient}
+\end{equation}
+Pixels with a small reflection weight therefore give little supervision to the reflection Gaussians and their motion. From $R_t$, the gradient follows the same three paths as in Phase I, through $\boldsymbol{\mu}_i(t)$, $\mathbf{R}_i(t)$, and $\mathbf{s}_i(t)$, to the motion parameters of the reflection Gaussians. The base reflectance $F_0$ receives its gradient through $\alpha_t$. It increases when adding more of $R_t$ brings the composite closer to $I_t$ and decreases otherwise, so learning $F_0$ also sets how strongly the reflection field is supervised. The interface field receives no update in this phase.
+
+\subsubsection{Causal autoregressive refinement}
+After both phases, all Gaussian, motion, and optical parameters are frozen, and only the refiner weights $\theta$ are trained, by minimizing $\mathcal{L}_{\mathrm{rgb}}(\widehat{I}_t,I_t)$ with $\widehat{I}_t$ from Equation~\eqref{eq:refinement} on the training frames. The refiner is trained on runs of consecutive frames and receives its own earlier outputs as history, as at inference. Since the loss does not reach the Gaussian fields, refinement changes the rendered appearance but not the scene geometry or the learned motion.
+
+\subsubsection{Inference}
+
+At inference, all parameters are fixed. For a target camera $C_*$ and timestamp $t_*$, both fields are first moved to $t_*$ by their closed-form ODE solutions, $\mathcal{G}_{\mathrm{I}}(t_*)=\mathcal{M}_{\Theta_{\mathrm{I}}}(\mathcal{G}_{\mathrm{I}}^0,t_*)$ and $\mathcal{G}_{\mathrm{R}}(t_*)=\mathcal{M}_{\Theta_{\mathrm{R}}}(\mathcal{G}_{\mathrm{R}}^0,t_*)$. The output is then produced in the same steps as in training:
+\begin{equation*}
+  \begin{aligned}
+    B_*&=\mathcal{R}_{\mathrm{2D}}\bigl(\mathcal{G}_{\mathrm{I}}(t_*),C_*\bigr),
+    \qquad
+    R_*=\mathcal{R}_{\mathrm{3D}}\bigl(\mathcal{G}_{\mathrm{R}}(t_*),C_*^{\mathrm{v}}\bigr),\\
+    I_*^{\mathrm{base}}&=(1-\alpha_*)B_*+\alpha_*R_*,\\
+    \widehat{I}_*&=I_*^{\mathrm{base}}+f_\theta\bigl(I_*^{\mathrm{base}},\mathcal{W}_*(\widehat{I}_{*-1}),\ldots,\mathcal{W}_*(\widehat{I}_{*-K})\bigr).
+  \end{aligned}
+\end{equation*}
+The reflection field is rendered from the mirrored camera of Equation~\eqref{eq:virtual-camera}, and $\alpha_*$ follows Equation~\eqref{eq:adjusted-weight}. Since the motion is continuous in time and the refiner uses only earlier outputs, any intermediate timestamp can be rendered without access to future frames.
+
+\fi
+
+\section{Summary}
+\label{sec:methodology-summary}
+This chapter has presented ExODE-GS with Causal Autoregressive Refinement for motion interpolation in dynamic scenes containing glass. The framework utilizes data from VSGD, WayveScenes101 and 3D-FRONT-T, covering real indoor storefronts, outdoor driving sequences and synthetically rendered interiors. To account for the distinct characteristics of transmitted and reflected content, the framework employs two separate Gaussian fields. The interface field represents the transmitted scene using 2D Gaussian disks, while the reflection field reconstructs the reflected environment using 3D Gaussians. Each Gaussian is associated with individual motion parameters that govern its position, rotation and scale through closed-form solutions of linear ODEs. This formulation enables independent motion modeling of the two fields and continuous rendering at arbitrary intermediate timestamps within the observed time range.
+
+The training procedure is organized into successive stages. Phase I reconstructs the interface field from reflection-removed images while employing the occupancy--opacity factorization to identify transparent regions. The resulting glass regions are used to estimate the glass plane and construct a virtual camera by mirroring the physical camera across the estimated plane. Phase II subsequently reconstructs the reflection field from the virtual viewpoint and integrates it with the transmitted content through Fresnel--Schlick blending constrained by the estimated glass mask. Finally, the causal autoregressive refiner enhances the rendered composite by incorporating previous refined frames aligned with the current frame through optical flow. This refinement aims to suppress rendering artifacts and improve temporal consistency without relying on future observations. The next chapter describes the implementation details, benchmark datasets and evaluation protocol used to assess the performance of the proposed framework.

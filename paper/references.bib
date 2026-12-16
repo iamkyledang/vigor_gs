@@ -1,0 +1,256 @@
+% References for the VIGOR-GS paper (IEA/AIE 2027, Springer LNCS, splncs04.bst).
+% Entries marked TODO need to be completed or checked before submission.
+
+% ---------------------------------------------------------------- Neural rendering / Gaussian splatting
+@inproceedings{mildenhall2020nerf,
+  author    = {Mildenhall, Ben and Srinivasan, Pratul P. and Tancik, Matthew and Barron, Jonathan T. and Ramamoorthi, Ravi and Ng, Ren},
+  title     = {{NeRF}: Representing Scenes as Neural Radiance Fields for View Synthesis},
+  booktitle = {Computer Vision -- ECCV 2020},
+  series    = {LNCS},
+  volume    = {12346},
+  pages     = {405--421},
+  publisher = {Springer},
+  year      = {2020}
+}
+
+@article{kerbl2023,
+  author  = {Kerbl, Bernhard and Kopanas, Georgios and Leimk{\"u}hler, Thomas and Drettakis, George},
+  title   = {{3D} {G}aussian Splatting for Real-Time Radiance Field Rendering},
+  journal = {ACM TOG},
+  volume  = {42},
+  number  = {4},
+  pages   = {139:1--139:14},
+  year    = {2023}
+}
+
+@inproceedings{huang2024,
+  author    = {Huang, Binbin and Yu, Zehao and Chen, Anpei and Geiger, Andreas and Gao, Shenghua},
+  title     = {{2D} {G}aussian Splatting for Geometrically Accurate Radiance Fields},
+  booktitle = {ACM SIGGRAPH 2024 Conference Papers},
+  pages     = {32:1--32:11},
+  year      = {2024}
+}
+
+@article{chen2024pgsr,
+  author  = {Chen, Danpeng and Li, Hai and Ye, Weicai and others},
+  title   = {{PGSR}: Planar-Based {G}aussian Splatting for Efficient and High-Fidelity Surface Reconstruction},
+  journal = {IEEE TVCG},
+  year    = {2024},
+  note    = {arXiv:2406.06521}
+}
+
+@misc{ye2024gsplat,
+  author = {Ye, Vickie and Li, Ruilong and Kerr, Justin and others},
+  title  = {gsplat: An Open-Source Library for {G}aussian Splatting},
+  note   = {arXiv preprint arXiv:2409.06765},
+  year   = {2024}
+}
+
+% ---------------------------------------------------------------- Dynamic scenes
+@inproceedings{yang2024deformable,
+  author    = {Yang, Ziyi and Gao, Xinyu and Zhou, Wen and Jiao, Shaohui and Zhang, Yuqing and Jin, Xiaogang},
+  title     = {Deformable {3D} {G}aussians for High-Fidelity Monocular Dynamic Scene Reconstruction},
+  booktitle = {CVPR},
+  pages     = {20331--20341},
+  year      = {2024}
+}
+
+@inproceedings{wu2024_4dgs,
+  author    = {Wu, Guanjun and Yi, Taoran and Fang, Jiemin and Xie, Lingxi and Zhang, Xiaopeng and Wei, Wei and Liu, Wenyu and Tian, Qi and Wang, Xinggang},
+  title     = {{4D} {G}aussian Splatting for Real-Time Dynamic Scene Rendering},
+  booktitle = {CVPR},
+  pages     = {20310--20320},
+  year      = {2024}
+}
+
+@inproceedings{fan2025spectromotion,
+  author    = {Fan, Cheng-De and Chang, Chen-Wei and Liu, Yi-Ruei and Lee, Jie-Ying and Huang, Jiun-Long and Tseng, Yu-Chee and Liu, Yu-Lun},
+  title     = {{SpectroMotion}: Dynamic {3D} Reconstruction of Specular Scenes},
+  booktitle = {CVPR},
+  pages     = {21328--21338},
+  year      = {2025}
+}
+
+@misc{tao2025traceflow,
+  author = {Tao, Jiachen and Wu, Junyi and Wang, Haoxuan and Yang, Zongxin and Cai, Dawen and Yan, Yan},
+  title  = {{TraceFlow}: Dynamic {3D} Reconstruction of Specular Scenes Driven by Ray Tracing},
+  note   = {arXiv preprint arXiv:2512.10095},
+  year   = {2025}
+}
+
+% ---------------------------------------------------------------- Reflections
+@inproceedings{guo2022nerfren,
+  author    = {Guo, Yuan-Chen and Kang, Di and Bao, Linchao and He, Yu and Zhang, Song-Hai},
+  title     = {{NeRFReN}: Neural Radiance Fields with Reflections},
+  booktitle = {CVPR},
+  pages     = {18409--18418},
+  year      = {2022}
+}
+
+@inproceedings{liu2024mirrorgaussian,
+  author    = {Liu, Jiayue and Tang, Xiao and Cheng, Freeman and Yang, Roy and Li, Zhihao and Liu, Jianzhuang and Huang, Yi and Lin, Jiaqi and Liu, Shiyong and Wu, Xiaofei and Xu, Songcen and Yuan, Chun},
+  title     = {{MirrorGaussian}: Reflecting {3D} {G}aussians for Reconstructing Mirror Reflections},
+  booktitle = {Computer Vision -- ECCV 2024},
+  series    = {LNCS},
+  pages     = {377--393},
+  publisher = {Springer},
+  year      = {2024}
+}
+
+@inproceedings{xie2025envgs,
+  author    = {Xie, Tao and Chen, Xi and Xu, Zhen and Xie, Yiman and Jin, Yudong and Shen, Yujun and Peng, Sida and Bao, Hujun and Zhou, Xiaowei},
+  title     = {{EnvGS}: Modeling View-Dependent Appearance with Environment {G}aussian},
+  booktitle = {CVPR},
+  pages     = {5742--5751},
+  year      = {2025}
+}
+
+% ---------------------------------------------------------------- Glass and transparency
+@inproceedings{li2025tsgs,
+  author    = {Li, Mingwei and Pang, Pu and Fan, Hehe and Huang, Hua and Yang, Yi},
+  title     = {{TSGS}: Improving {G}aussian Splatting for Transparent Surface Reconstruction via Normal and De-lighting Priors},
+  booktitle = {ACM Multimedia},
+  year      = {2025}
+}
+
+@article{huang2025transparentgs,
+  author  = {Huang, Letian and Ye, Dongwei and Dan, Jialin and Tao, Chengzhi and Liu, Huiwen and Zhou, Kun and Ren, Bo and Li, Yuanqi and Guo, Yanwen and Guo, Jie},
+  title   = {{TransparentGS}: Fast Inverse Rendering of Transparent Objects with {G}aussians},
+  journal = {ACM TOG},
+  volume  = {44},
+  number  = {4},
+  year    = {2025}
+}
+
+@misc{liu2025trgaussians,
+  author = {Liu, Yong and Ye, Keyang and Shao, Tianjia and Zhou, Kun},
+  title  = {{TR-Gaussians}: High-Fidelity Real-Time Rendering of Planar Transmission and Reflection with {3D} {G}aussian Splatting},
+  note   = {arXiv preprint arXiv:2511.13009},
+  year   = {2025}
+}
+
+@misc{shi2026rtsplatting,
+  author = {Shi, J. and Ying, X. and Xing, B. and Guo, R. and Yue, W.},
+  title  = {{RT-Splatting}: Joint Reflection-Transmission Modeling with {G}aussian Splatting},
+  note   = {arXiv preprint arXiv:2605.18263},
+  year   = {2026}
+}
+
+@misc{na2026glint,
+  author = {Na, Y. and Yun, J. and Ryu, S. and Kim, H. and Yoon, S.-E. and Yeon, S.},
+  title  = {{GLINT}: Modeling Scene-Scale Transparency via {G}aussian Radiance Transport},
+  note   = {arXiv preprint arXiv:2603.26181},
+  year   = {2026}
+}
+
+% ---------------------------------------------------------------- Layer separation and dereflection
+@inproceedings{szeliski2000layer,
+  author    = {Szeliski, Richard and Avidan, Shai and Anandan, P.},
+  title     = {Layer Extraction from Multiple Images Containing Reflections and Transparency},
+  booktitle = {CVPR},
+  volume    = {1},
+  pages     = {246--253},
+  year      = {2000}
+}
+
+@article{xue2015obstruction,
+  author  = {Xue, Tianfan and Rubinstein, Michael and Liu, Ce and Freeman, William T.},
+  title   = {A Computational Approach for Obstruction-Free Photography},
+  journal = {ACM TOG},
+  volume  = {34},
+  number  = {4},
+  pages   = {79:1--79:11},
+  year    = {2015}
+}
+
+@misc{hu2025dai,
+  author = {Hu, Jichen and Yang, Chen and Zhou, Zanwei and Fang, Jiemin and Yang, Xiaokang and Tian, Qi and Shen, Wei},
+  title  = {Dereflection Any Image with Diffusion Priors and Diversified Data},
+  note   = {arXiv preprint arXiv:2503.17347},
+  year   = {2025}
+}
+
+% ---------------------------------------------------------------- Geometry and optics
+@inproceedings{collins1996space,
+  author    = {Collins, Robert T.},
+  title     = {A Space-Sweep Approach to True Multi-Image Matching},
+  booktitle = {CVPR},
+  pages     = {358--363},
+  year      = {1996}
+}
+
+@article{fischler1981ransac,
+  author  = {Fischler, Martin A. and Bolles, Robert C.},
+  title   = {Random Sample Consensus: A Paradigm for Model Fitting with Applications to Image Analysis and Automated Cartography},
+  journal = {Commun. ACM},
+  volume  = {24},
+  number  = {6},
+  pages   = {381--395},
+  year    = {1981}
+}
+
+@inproceedings{schonberger2016colmap,
+  author    = {Sch{\"o}nberger, Johannes L. and Frahm, Jan-Michael},
+  title     = {Structure-from-Motion Revisited},
+  booktitle = {CVPR},
+  pages     = {4104--4113},
+  year      = {2016}
+}
+
+@article{schlick1994,
+  author  = {Schlick, Christophe},
+  title   = {An Inexpensive {BRDF} Model for Physically-Based Rendering},
+  journal = {Comput. Graph. Forum},
+  volume  = {13},
+  number  = {3},
+  pages   = {233--246},
+  year    = {1994}
+}
+
+@book{pharr2023pbrt,
+  author    = {Pharr, Matt and Jakob, Wenzel and Humphreys, Greg},
+  title     = {Physically Based Rendering: From Theory to Implementation},
+  edition   = {4th},
+  publisher = {MIT Press},
+  year      = {2023}
+}
+
+% ---------------------------------------------------------------- Datasets and metrics
+@misc{vsgd_todo,
+  author = {TODO},
+  title  = {{TODO}: source publication of the {VSGD} video glass dataset},
+  year   = {TODO}
+}
+
+@misc{zurn2024wayve,
+  author = {Z{\"u}rn, Jannik and Gladkov, Paul and Dudas, Sof{\'i}a and Cotter, Fergal and Toteva, Sofi and Shotton, Jamie and Simaiaki, Vasiliki and Mohan, Nikhil},
+  title  = {{WayveScenes101}: A Dataset and Benchmark for Novel View Synthesis in Autonomous Driving},
+  note   = {arXiv preprint arXiv:2407.08280},
+  year   = {2024}
+}
+
+@inproceedings{fu2021front,
+  author    = {Fu, Huan and Cai, Bowen and Gao, Lin and Zhang, Ling-Xiao and Wang, Jiaming and Li, Cao and Zeng, Qixun and Sun, Chengyue and Jia, Rongfei and Zhao, Binqiang and Zhang, Hao},
+  title     = {{3D-FRONT}: {3D} Furnished Rooms with Layouts and Semantics},
+  booktitle = {ICCV},
+  pages     = {10933--10942},
+  year      = {2021}
+}
+
+@article{wang2004ssim,
+  author  = {Wang, Zhou and Bovik, Alan C. and Sheikh, Hamid R. and Simoncelli, Eero P.},
+  title   = {Image Quality Assessment: From Error Visibility to Structural Similarity},
+  journal = {IEEE TIP},
+  volume  = {13},
+  number  = {4},
+  pages   = {600--612},
+  year    = {2004}
+}
+
+@inproceedings{zhang2018lpips,
+  author    = {Zhang, Richard and Isola, Phillip and Efros, Alexei A. and Shechtman, Eli and Wang, Oliver},
+  title     = {The Unreasonable Effectiveness of Deep Features as a Perceptual Metric},
+  booktitle = {CVPR},
+  pages     = {586--595},
+  year      = {2018}
+}

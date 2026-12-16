@@ -1,0 +1,66 @@
+% !TeX program = pdflatex
+% Layout adapted from specialized_report_EN. Existing report content is preserved.
+\documentclass[english,final]{hcmut-thesis}
+\usepackage{amsmath,amssymb}
+\usepackage{array,tabularx,booktabs}
+\usepackage[nameinlink]{cleveref}
+\usepackage{longtable}
+\input{report-info}
+
+% Rename the table of contents.
+\addto\captionsenglish{\renewcommand{\contentsname}{Table of Contents}}
+
+% Italic abstract placed between a chapter title and its first section.
+\newenvironment{chapterabstract}
+  {\par\vspace{0.5\baselineskip}\begin{quote}\itshape}
+  {\end{quote}\par\vspace{0.5\baselineskip}}
+\setlength{\emergencystretch}{2em}
+
+\hypersetup{pdftitle={DACN HK261 Specialized Project Report},
+  pdfauthor={\ReportStudent; \ReportStudentTwo}}
+\newcommand{\placeholder}[1]{\par\noindent\textit{[#1]}\par}
+
+% Running header: show the current chapter title instead of the section title.
+\renewcommand{\chaptermark}[1]{\markboth{#1}{#1}}
+\fancyhead[R]{\bfseries\nouppercase\leftmark}
+\renewcommand{\tocmark}{\markboth{\contentsname}{\contentsname}}
+\renewcommand{\lofmark}{\markboth{\listfigurename}{\listfigurename}}
+\renewcommand{\lotmark}{\markboth{\listtablename}{\listtablename}}
+\renewcommand{\bibmark}{\markboth{\bibname}{\bibname}}
+
+\begin{document}
+\hypersetup{pageanchor=false}
+\input{cover}
+\input{chapters/front/instructor-signature}
+\frontmatter
+\hypersetup{pageanchor=true}
+\include{chapters/front/declaration}
+\include{chapters/front/acknowledgements}
+\include{chapters/front/abstract}
+\include{chapters/front/workload}
+
+\tableofcontents
+\clearpage
+\listoffigures
+\clearpage
+\listoftables
+\include{chapters/front/abbreviations}
+
+\mainmatter
+\counterwithin{equation}{chapter}
+\counterwithin{table}{chapter}
+\counterwithin{figure}{chapter}
+\include{chapters/main/01-introduction}
+\include{chapters/main/02-background-and-related-work}
+\include{chapters/main/03-methodology}
+\include{chapters/main/04-implementation}
+\include{chapters/main/05-evaluation}
+\include{chapters/main/06-conclusion}
+
+\input{refs/references}
+
+\appendix
+\include{chapters/back/appendix-ode}
+\include{chapters/back/appendix-b}
+\include{chapters/back/appendix-diary}
+\end{document}

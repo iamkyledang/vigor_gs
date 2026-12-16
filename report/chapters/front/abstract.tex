@@ -1,0 +1,10 @@
+\begin{preface}{Abstract}
+  Motion interpolation in dynamic scenes requires accurate modeling of object motion and consistent reconstruction of intermediate frames. This problem becomes more challenging in scenes containing glass surfaces, where transmitted and reflected objects may move independently while their appearances overlap in the observed images. Conventional Gaussian Splatting methods often struggle to distinguish these motion patterns, resulting in reconstruction errors and temporal inconsistencies.
+
+  This project presents a Gaussian Splatting framework that combines ExODE-GS with causal autoregressive refinement for motion interpolation in dynamic scenes containing planar glass. The framework adopts two independent Gaussian fields to represent transmitted and reflected scene content. Both fields employ the explicit ordinary differential equation (ODE) formulation of ExODE-GS to model the continuous evolution of Gaussian positions, rotations, and scales. The transmitted scene is represented using 2D Gaussian disks, while the reflected scene is represented using 3D Gaussians rendered through virtual cameras mirrored across the corresponding glass planes. The rendered components are combined using Fresnel--Schlick optical composition. To address the remaining reconstruction errors, a separately trained causal autoregressive refinement network uses the current rendered image and previous refined frames to improve image quality and temporal consistency.
+
+  Experiments on VSGD, WayveScenes101, and 3D-FRONT-T evaluate the framework in terms of reconstruction quality, temporal consistency, and computational efficiency. Additionally, comparative experiments and ablation studies investigate the effectiveness of explicit ODE-based motion modeling and causal autoregressive refinement. Through these experiments, the project aims to establish the capabilities and limitations of combining explicit continuous-time motion modeling with autoregressive image refinement.
+
+  \vspace{1em}
+  \noindent\textbf{Keywords:} Gaussian Splatting, ODE, motion interpolation, causal autoregressive.
+\end{preface}

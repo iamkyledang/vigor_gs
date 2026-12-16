@@ -1,0 +1,389 @@
+\chapter{Derivation of the ExODE-GS Motion}
+\label{app:ode-derivation}
+
+This appendix derives the closed-form motion used in Section~\ref{sec:ode-gs} for the center, rotation, and scale of each Gaussian. All three follow linear ODEs with constant coefficients. Section~\ref{app:ode-linear} therefore first solves this type of equation with the matrix exponential, and Sections~\ref{app:ode-center} to~\ref{app:ode-scale} apply the result.
+
+\section{Matrix Exponential and Linear ODEs}
+\label{app:ode-linear}
+
+The matrix exponential is obtained from the Taylor series of the scalar exponential about zero, $e^{x}=1+x+x^2/2!+x^3/3!+\cdots$, by replacing $x$ with a square matrix $\mathbf{X}$ and $1$ with the identity matrix $\mathbf{I}$:
+\begin{equation}
+  e^{\mathbf{X}}=\mathbf{I}+\mathbf{X}+\frac{1}{2!}\mathbf{X}^2+\frac{1}{3!}\mathbf{X}^3+\cdots.
+  \label{eq:app-exp-taylor}
+\end{equation}
+The series converges for every square matrix. Three of its properties are used below.
+\begin{itemize}
+  \item \textit{Derivative.} For a constant square matrix $\mathbf{K}$, differentiating $e^{t\mathbf{K}}=\mathbf{I}+t\mathbf{K}+\frac{t^2}{2!}\mathbf{K}^2+\cdots$ term by term gives
+  \begin{equation*}
+    \frac{d}{dt}e^{t\mathbf{K}}=\mathbf{K}+t\mathbf{K}^2+\frac{t^2}{2!}\mathbf{K}^3+\cdots=\mathbf{K}e^{t\mathbf{K}}=e^{t\mathbf{K}}\mathbf{K},
+  \end{equation*}
+  and, in the same way, $\frac{d}{dt}e^{-t\mathbf{K}}=-e^{-t\mathbf{K}}\mathbf{K}$.
+  \item \textit{Product.} If $\mathbf{X}\mathbf{Y}=\mathbf{Y}\mathbf{X}$, then $e^{\mathbf{X}}e^{\mathbf{Y}}=e^{\mathbf{X}+\mathbf{Y}}$. In particular, $t\mathbf{K}$ and $-t\mathbf{K}$ commute, so $e^{t\mathbf{K}}e^{-t\mathbf{K}}=e^{\mathbf{0}}=\mathbf{I}$, and $e^{t\mathbf{K}}$ is the inverse of $e^{-t\mathbf{K}}$.
+  \item \textit{Transpose.} Since $(\mathbf{X}^n)^{\top}=(\mathbf{X}^{\top})^n$, transposing the series term by term gives $\bigl(e^{\mathbf{X}}\bigr)^{\top}=e^{\mathbf{X}^{\top}}$.
+\end{itemize}
+
+Consider now the linear ODE
+\begin{equation}
+  \frac{d\mathbf{Y}(t)}{dt}=\mathbf{K}\mathbf{Y}(t),
+  \qquad
+  \mathbf{Y}(0)=\mathbf{Y}_0,
+  \label{eq:app-linear-ode}
+\end{equation}
+where $\mathbf{K}$ is a constant square matrix and $\mathbf{Y}(t)$ is a vector, or a matrix with as many rows as $\mathbf{K}$. For the product $e^{-t\mathbf{K}}\mathbf{Y}(t)$, the product rule and the derivative above give
+\begin{equation*}
+  \begin{aligned}
+    \frac{d}{dt}\bigl(e^{-t\mathbf{K}}\mathbf{Y}(t)\bigr)
+    &=-e^{-t\mathbf{K}}\mathbf{K}\mathbf{Y}(t)+e^{-t\mathbf{K}}\frac{d\mathbf{Y}(t)}{dt}\\
+    &=e^{-t\mathbf{K}}
+      \underbrace{\Bigl(\frac{d\mathbf{Y}(t)}{dt}-\mathbf{K}\mathbf{Y}(t)\Bigr)}
+        _{=\mathbf{0}\ \text{by \eqref{eq:app-linear-ode}}}
+    =\mathbf{0}.
+  \end{aligned}
+\end{equation*}
+Integrating from $0$ to $t$ then gives
+\begin{equation*}
+  \mathbf{0}
+  =\int_0^t \frac{d}{ds}\bigl(e^{-s\mathbf{K}}\mathbf{Y}(s)\bigr)\,ds
+  =\left[e^{-s\mathbf{K}}\mathbf{Y}(s)\right]_{s=0}^{s=t}
+  =e^{-t\mathbf{K}}\mathbf{Y}(t)-\mathbf{I}\,\mathbf{Y}_0,
+\end{equation*}
+\begin{alignat}{2}
+  &\Longrightarrow\quad & e^{-t\mathbf{K}}\mathbf{Y}(t)
+    &=\mathbf{Y}_0,\notag\\
+  &\Longrightarrow\quad & e^{t\mathbf{K}}e^{-t\mathbf{K}}\mathbf{Y}(t)
+    &=e^{t\mathbf{K}}\mathbf{Y}_0,\notag\\
+  &\Longrightarrow\quad & \mathbf{Y}(t)
+    &=e^{t\mathbf{K}}\mathbf{Y}_0.
+  \label{eq:app-linear-solution}
+\end{alignat}
+The last step uses $e^{t\mathbf{K}}e^{-t\mathbf{K}}=\mathbf{I}$. Conversely, $\mathbf{Y}(t)=e^{t\mathbf{K}}\mathbf{Y}_0$ satisfies Equation~\eqref{eq:app-linear-ode}, because $\frac{d}{dt}e^{t\mathbf{K}}=\mathbf{K}e^{t\mathbf{K}}$ and $e^{\mathbf{0}}\mathbf{Y}_0=\mathbf{Y}_0$, so it is the solution.
+
+\section{Center Motion}
+\label{app:ode-center}
+
+The center of Gaussian $i$ is described by its displacement from the canonical center, $\boldsymbol{\delta}_i(t)=\boldsymbol{\mu}_i(t)-\boldsymbol{\mu}_i^0$. Since $\boldsymbol{\mu}_i^0$ is fixed, $d\boldsymbol{\delta}_i/dt=d\boldsymbol{\mu}_i/dt$ is the velocity of the center, and it follows Equation~\eqref{eq:ode-center},
+\begin{equation*}
+  \frac{d\boldsymbol{\delta}_i(t)}{dt}=\mathbf{A}_i\boldsymbol{\delta}_i(t)+\mathbf{b}_i,
+  \qquad
+  \boldsymbol{\delta}_i(0)=\mathbf{0}.
+\end{equation*}
+Writing $\boldsymbol{\delta}_i=(\delta_x,\delta_y,\delta_z)^{\top}$, the $x$-component reads
+\begin{equation*}
+  \frac{d\delta_x}{dt}=A_{xx}\delta_x+A_{xy}\delta_y+A_{xz}\delta_z+b_x .
+\end{equation*}
+An entry such as $A_{xy}$ lets the displacement along $y$ change the velocity along $x$. Because the velocity depends on the current displacement, $\mathbf{A}_i$ lets its direction and magnitude change during the motion, so the trajectory can rotate, stretch, or contract. At $t=0$ the displacement is zero, so $\mathbf{b}_i$ is the initial velocity. When $\mathbf{A}_i=\mathbf{0}$, the velocity stays equal to $\mathbf{b}_i$ and the Gaussian moves along a straight line, $\boldsymbol{\delta}_i(t)=t\mathbf{b}_i$.
+
+\noindent\textit{Linear form.} The constant term $\mathbf{b}_i$ prevents the ODE from being written as a single matrix product. Writing it as $\mathbf{b}_i\cdot1$ and appending the constant $1$ to the state gives
+\begin{equation*}
+  \mathbf{y}_i(t)=
+  \begin{bmatrix}
+    \boldsymbol{\delta}_i(t)\\
+    1
+  \end{bmatrix},
+  \qquad
+  \mathbf{K}_i=
+  \begin{bmatrix}
+    \mathbf{A}_i & \mathbf{b}_i\\
+    \mathbf{0}^{\top} & 0
+  \end{bmatrix}\in\mathbb{R}^{4\times4},
+\end{equation*}
+where $\mathbf{0}$ is the zero vector. The first three rows of $\mathbf{K}_i\mathbf{y}_i$ reproduce the right-hand side of the ODE, and the zero last row keeps the fourth coordinate equal to $1$:
+\begin{equation*}
+  \mathbf{K}_i\mathbf{y}_i(t)
+  =
+  \begin{bmatrix}
+    \mathbf{A}_i\boldsymbol{\delta}_i(t)+\mathbf{b}_i\\
+    0
+  \end{bmatrix}
+  =
+  \begin{bmatrix}
+    d\boldsymbol{\delta}_i(t)/dt\\
+    0
+  \end{bmatrix}
+  =\frac{d\mathbf{y}_i(t)}{dt}.
+\end{equation*}
+This is Equation~\eqref{eq:app-linear-ode} with $\mathbf{K}=\mathbf{K}_i$ and $\mathbf{Y}=\mathbf{y}_i$, so by Equation~\eqref{eq:app-linear-solution},
+\begin{equation}
+  \mathbf{y}_i(t)=e^{t\mathbf{K}_i}\mathbf{y}_i(0).
+  \label{eq:app-center-solution}
+\end{equation}
+
+\noindent\textit{Computing the exponential.} The exponential $e^{t\mathbf{K}_i}$ is computed from the powers of $\mathbf{K}_i$. Block multiplication gives
+\begin{equation*}
+  \mathbf{K}_i^2=
+  \begin{bmatrix}
+    \mathbf{A}_i & \mathbf{b}_i\\
+    \mathbf{0}^{\top} & 0
+  \end{bmatrix}
+  \begin{bmatrix}
+    \mathbf{A}_i & \mathbf{b}_i\\
+    \mathbf{0}^{\top} & 0
+  \end{bmatrix}
+  =
+  \begin{bmatrix}
+    \mathbf{A}_i^2 & \mathbf{A}_i\mathbf{b}_i\\
+    \mathbf{0}^{\top} & 0
+  \end{bmatrix},
+  \qquad
+  \mathbf{K}_i^3=
+  \begin{bmatrix}
+    \mathbf{A}_i^3 & \mathbf{A}_i^2\mathbf{b}_i\\
+    \mathbf{0}^{\top} & 0
+  \end{bmatrix},
+\end{equation*}
+and in general, by induction with $\mathbf{K}_i^{n+1}=\mathbf{K}_i^n\mathbf{K}_i$, for $n\ge1$,
+\begin{equation*}
+  \mathbf{K}_i^n=
+  \begin{bmatrix}
+    \mathbf{A}_i^n & \mathbf{A}_i^{n-1}\mathbf{b}_i\\
+    \mathbf{0}^{\top} & 0
+  \end{bmatrix}.
+\end{equation*}
+Substituting these powers into the Taylor series in Equation~\eqref{eq:app-exp-taylor}, with $\mathbf{X}=t\mathbf{K}_i$, gives
+\begin{equation*}
+  e^{t\mathbf{K}_i}
+  =
+  \begin{bmatrix}
+    \mathbf{I}_3 & \mathbf{0}\\
+    \mathbf{0}^{\top} & 1
+  \end{bmatrix}
+  +t\begin{bmatrix}
+    \mathbf{A}_i & \mathbf{b}_i\\
+    \mathbf{0}^{\top} & 0
+  \end{bmatrix}
+  +\frac{t^2}{2!}\begin{bmatrix}
+    \mathbf{A}_i^2 & \mathbf{A}_i\mathbf{b}_i\\
+    \mathbf{0}^{\top} & 0
+  \end{bmatrix}
+  +\frac{t^3}{3!}\begin{bmatrix}
+    \mathbf{A}_i^3 & \mathbf{A}_i^2\mathbf{b}_i\\
+    \mathbf{0}^{\top} & 0
+  \end{bmatrix}
+  +\cdots,
+\end{equation*}
+where $\mathbf{I}_3$ is the $3\times3$ identity matrix. Adding the terms block by block gives
+\begin{equation*}
+  e^{t\mathbf{K}_i}=
+  \begin{bmatrix}
+    \mathbf{I}_3+t\mathbf{A}_i+\dfrac{t^2}{2!}\mathbf{A}_i^2+\dfrac{t^3}{3!}\mathbf{A}_i^3+\cdots
+    & t\mathbf{b}_i+\dfrac{t^2}{2!}\mathbf{A}_i\mathbf{b}_i+\dfrac{t^3}{3!}\mathbf{A}_i^2\mathbf{b}_i+\cdots\\[8pt]
+    \mathbf{0}^{\top} & 1
+  \end{bmatrix}.
+\end{equation*}
+The top-left series is the Taylor series of the exponential with $x$ replaced by $t\mathbf{A}_i$, so it equals $\mathbf{M}_i(t)=e^{t\mathbf{A}_i}$. The top-right series is denoted
+\begin{equation*}
+  \mathbf{q}_i(t)=t\mathbf{b}_i+\frac{t^2}{2!}\mathbf{A}_i\mathbf{b}_i+\frac{t^3}{3!}\mathbf{A}_i^2\mathbf{b}_i+\cdots\in\mathbb{R}^{3}.
+\end{equation*}
+With these two names, the exponential has the block form
+\begin{equation*}
+  e^{t\mathbf{K}_i}=
+  \begin{bmatrix}
+    \mathbf{M}_i(t) & \mathbf{q}_i(t)\\
+    \mathbf{0}^{\top} & 1
+  \end{bmatrix}.
+\end{equation*}
+
+\noindent\textit{Center at time $t$.} The position of the center now follows from Equation~\eqref{eq:app-center-solution}. Writing $\mathbf{y}_i(t)=(\boldsymbol{\delta}_i(t),1)$ and $\mathbf{y}_i(0)=(\boldsymbol{\delta}_i(0),1)$, and substituting the block form of $e^{t\mathbf{K}_i}$, gives
+\begin{equation*}
+  \begin{bmatrix}
+    \boldsymbol{\delta}_i(t)\\
+    1
+  \end{bmatrix}
+  =e^{t\mathbf{K}_i}
+  \begin{bmatrix}
+    \boldsymbol{\delta}_i(0)\\
+    1
+  \end{bmatrix}
+  =
+  \begin{bmatrix}
+    \mathbf{M}_i(t) & \mathbf{q}_i(t)\\
+    \mathbf{0}^{\top} & 1
+  \end{bmatrix}
+  \begin{bmatrix}
+    \boldsymbol{\delta}_i(0)\\
+    1
+  \end{bmatrix}
+  =
+  \begin{bmatrix}
+    \mathbf{M}_i(t)\boldsymbol{\delta}_i(0)+\mathbf{q}_i(t)\\
+    1
+  \end{bmatrix}.
+\end{equation*}
+The displacement at time $t$ therefore consists of the initial displacement carried forward by $\mathbf{M}_i(t)$ and the displacement $\mathbf{q}_i(t)$ accumulated by the drift. Every center starts at its canonical position, so $\boldsymbol{\delta}_i(0)=\mathbf{0}$, the first part vanishes, and $\boldsymbol{\delta}_i(t)=\mathbf{q}_i(t)$. Substituting $\boldsymbol{\delta}_i(t)=\boldsymbol{\mu}_i(t)-\boldsymbol{\mu}_i^0$ gives
+\begin{equation*}
+  \boxed{\boldsymbol{\mu}_i(t)=\boldsymbol{\mu}_i^0+\mathbf{q}_i(t)},
+\end{equation*}
+which is Equation~\eqref{eq:ode-position-solution}.
+
+\noindent\textit{Why the $4\times4$ exponential.} Multiplying the series of $\mathbf{q}_i(t)$ by $\mathbf{A}_i$ gives
+\begin{equation*}
+  \mathbf{A}_i\mathbf{q}_i(t)
+  =\Bigl(t\mathbf{A}_i+\frac{t^2}{2!}\mathbf{A}_i^2+\frac{t^3}{3!}\mathbf{A}_i^3+\cdots\Bigr)\mathbf{b}_i
+  =\bigl(e^{t\mathbf{A}_i}-\mathbf{I}_3\bigr)\mathbf{b}_i .
+\end{equation*}
+When $\mathbf{A}_i$ is invertible, this yields the closed form $\mathbf{q}_i(t)=\mathbf{A}_i^{-1}\bigl(e^{t\mathbf{A}_i}-\mathbf{I}_3\bigr)\mathbf{b}_i$. This form fails when $\mathbf{A}_i$ is singular, as it is at initialization, where $\mathbf{A}_i=\mathbf{0}$. The series and the $4\times4$ exponential contain only matrix products and sums, so they remain valid for every $\mathbf{A}_i$ and reduce to $\mathbf{q}_i(t)=t\mathbf{b}_i$ when $\mathbf{A}_i=\mathbf{0}$.
+
+\section{Rotation}
+\label{app:ode-rotation}
+
+The orientation of Gaussian $i$ is the rotation matrix $\mathbf{R}_i(t)$, whose three columns are the local axes of the Gaussian. A vector $\mathbf{v}$ attached to a body that turns with angular velocity $\boldsymbol{\omega}_i$ changes at the rate $d\mathbf{v}/dt=\boldsymbol{\omega}_i\times\mathbf{v}$, and each local axis is such a vector. With $\boldsymbol{\omega}_i=(\omega_x,\omega_y,\omega_z)^{\top}$, the cross product can be written as a product with the skew-symmetric matrix
+\begin{equation*}
+  \boldsymbol{\Omega}_i=[\boldsymbol{\omega}_i]_{\times}=
+  \begin{bmatrix}
+    0 & -\omega_z & \omega_y\\
+    \omega_z & 0 & -\omega_x\\
+    -\omega_y & \omega_x & 0
+  \end{bmatrix},
+  \qquad
+  \boldsymbol{\Omega}_i\mathbf{v}=\boldsymbol{\omega}_i\times\mathbf{v}.
+\end{equation*}
+Writing this rate for the three columns of $\mathbf{R}_i(t)$ together gives the ODE of Equation~\eqref{eq:ode-rotation},
+\begin{equation*}
+  \frac{d\mathbf{R}_i(t)}{dt}=\boldsymbol{\Omega}_i\mathbf{R}_i(t),
+  \qquad
+  \mathbf{R}_i(0)=\mathbf{R}_i^0.
+\end{equation*}
+
+\noindent\textit{Solution.} This is Equation~\eqref{eq:app-linear-ode} with $\mathbf{K}=\boldsymbol{\Omega}_i$ and $\mathbf{Y}=\mathbf{R}_i$, a $3\times3$ matrix. It has no constant term, so, unlike the center motion, no extra coordinate is needed. By Equation~\eqref{eq:app-linear-solution},
+\begin{equation*}
+  \mathbf{R}_i(t)=e^{t\boldsymbol{\Omega}_i}\mathbf{R}_i^0 .
+\end{equation*}
+When $\boldsymbol{\omega}_i=\mathbf{0}$, $e^{\mathbf{0}}=\mathbf{I}_3$ and the orientation stays at $\mathbf{R}_i^0$.
+
+\noindent\textit{The exponential is a rotation.} A rotation matrix is orthogonal and has determinant $1$. Both properties hold for $e^{t\boldsymbol{\Omega}_i}$.
+\begin{itemize}
+  \item \textit{Orthogonality.} The matrix above satisfies $\boldsymbol{\Omega}_i^{\top}=-\boldsymbol{\Omega}_i$. By the transpose property, $\bigl(e^{t\boldsymbol{\Omega}_i}\bigr)^{\top}=e^{t\boldsymbol{\Omega}_i^{\top}}=e^{-t\boldsymbol{\Omega}_i}$, so
+  \begin{equation*}
+    \bigl(e^{t\boldsymbol{\Omega}_i}\bigr)^{\top}e^{t\boldsymbol{\Omega}_i}
+    =e^{-t\boldsymbol{\Omega}_i}e^{t\boldsymbol{\Omega}_i}
+    =\mathbf{I}_3 .
+  \end{equation*}
+  \item \textit{Determinant.} Taking the determinant of the last equation gives $\det\bigl(e^{t\boldsymbol{\Omega}_i}\bigr)^2=1$, so the determinant is $+1$ or $-1$. It changes continuously with $t$ and equals $\det\mathbf{I}_3=1$ at $t=0$, so it stays $1$ for every $t$.
+\end{itemize}
+Since $\mathbf{R}_i^0$ is also a rotation, the product $\mathbf{R}_i(t)=e^{t\boldsymbol{\Omega}_i}\mathbf{R}_i^0$ is a rotation for every $t$.
+
+\noindent\textit{Axis and angle.} Suppose $\boldsymbol{\omega}_i\neq\mathbf{0}$. Its magnitude $\|\boldsymbol{\omega}_i\|_2$ is the angular speed, and its direction is the unit vector $\mathbf{u}=\boldsymbol{\omega}_i/\|\boldsymbol{\omega}_i\|_2$. Thus $\boldsymbol{\omega}_i=\|\boldsymbol{\omega}_i\|_2\,\mathbf{u}$. We use the same cross-product matrix construction as for $\boldsymbol{\Omega}_i$, now applied to the unit axis $\mathbf{u}=(u_x,u_y,u_z)^{\top}$.
+\begin{equation*}
+  \mathbf{U}=[\mathbf{u}]_{\times}=
+  \begin{bmatrix}
+    0 & -u_z & u_y\\
+    u_z & 0 & -u_x\\
+    -u_y & u_x & 0
+  \end{bmatrix},
+  \qquad
+  \mathbf{U}\mathbf{v}=\mathbf{u}\times\mathbf{v}.
+\end{equation*}
+For every vector $\mathbf{v}$, the definition of $\boldsymbol{\Omega}_i$ gives
+\begin{equation*}
+  \begin{aligned}
+    \boldsymbol{\Omega}_i\mathbf{v}
+      &=\boldsymbol{\omega}_i\times\mathbf{v}\\
+      &=\|\boldsymbol{\omega}_i\|_2\,(\mathbf{u}\times\mathbf{v})\\
+      &=\|\boldsymbol{\omega}_i\|_2\,\mathbf{U}\mathbf{v}.
+  \end{aligned}
+\end{equation*}
+Since this holds for every $\mathbf{v}$, $\boldsymbol{\Omega}_i=\|\boldsymbol{\omega}_i\|_2\,\mathbf{U}$. Set $\theta=t\|\boldsymbol{\omega}_i\|_2$. Then $t\boldsymbol{\Omega}_i=\theta\mathbf{U}$. This separates the axis, which determines $\mathbf{U}$, from the accumulated angle $\theta$.
+
+To expand $e^{\theta\mathbf{U}}$, first compute the powers of $\mathbf{U}$. Multiplication by $\mathbf{U}$ applies the cross product with $\mathbf{u}$, so the vector triple-product identity gives
+\begin{equation*}
+  \begin{aligned}
+    \mathbf{U}^2\mathbf{v}
+      &=\mathbf{u}\times(\mathbf{u}\times\mathbf{v})\\
+      &=\mathbf{u}(\mathbf{u}^{\top}\mathbf{v})
+        -\mathbf{v}(\mathbf{u}^{\top}\mathbf{u})\\
+      &=(\mathbf{u}\mathbf{u}^{\top}-\mathbf{I}_3)\mathbf{v}.
+  \end{aligned}
+\end{equation*}
+The last step uses $\mathbf{u}^{\top}\mathbf{u}=1$. Since the equality holds for every $\mathbf{v}$, $\mathbf{U}^2=\mathbf{u}\mathbf{u}^{\top}-\mathbf{I}_3$. Multiplying this identity by $\mathbf{U}$ gives
+\begin{equation*}
+  \begin{aligned}
+    \mathbf{U}^3
+      &=\mathbf{U}(\mathbf{u}\mathbf{u}^{\top}-\mathbf{I}_3)\\
+      &=(\mathbf{U}\mathbf{u})\mathbf{u}^{\top}-\mathbf{U}\\
+      &=-\mathbf{U},
+  \end{aligned}
+\end{equation*}
+where $\mathbf{U}\mathbf{u}=\mathbf{u}\times\mathbf{u}=\mathbf{0}$. Thus $\mathbf{U}^4=-\mathbf{U}^2$ and $\mathbf{U}^5=\mathbf{U}$. In general, $\mathbf{U}^{n+2}=\mathbf{U}^{n-1}\mathbf{U}^3=-\mathbf{U}^n$ for $n\geq 1$. The odd and even powers therefore satisfy
+\begin{equation*}
+  \mathbf{U}^{2k-1}=(-1)^{k-1}\mathbf{U},
+  \qquad
+  \mathbf{U}^{2k}=(-1)^{k-1}\mathbf{U}^2,
+  \qquad k\geq 1.
+\end{equation*}
+
+Substituting the powers into the Taylor series in Equation~\eqref{eq:app-exp-taylor} gives
+\begin{equation*}
+  \begin{aligned}
+    e^{t\boldsymbol{\Omega}_i}
+      &=e^{\theta\mathbf{U}}\\
+      &=\mathbf{I}_3+\theta\mathbf{U}
+        +\frac{\theta^2}{2!}\mathbf{U}^2
+        -\frac{\theta^3}{3!}\mathbf{U}
+        -\frac{\theta^4}{4!}\mathbf{U}^2
+        +\frac{\theta^5}{5!}\mathbf{U}
+        +\frac{\theta^6}{6!}\mathbf{U}^2+\cdots\\
+      &=\mathbf{I}_3
+        +\Bigl(\theta-\frac{\theta^3}{3!}+\frac{\theta^5}{5!}-\cdots\Bigr)\mathbf{U}\\
+      &\quad+\Bigl(\frac{\theta^2}{2!}-\frac{\theta^4}{4!}
+                  +\frac{\theta^6}{6!}-\cdots\Bigr)\mathbf{U}^2\\
+      &=\mathbf{I}_3+\sin\theta\,\mathbf{U}+(1-\cos\theta)\,\mathbf{U}^2.
+  \end{aligned}
+\end{equation*}
+The odd-power coefficient is the Taylor series of $\sin\theta$. The even-power coefficient starts at degree two and is the Taylor series of $1-\cos\theta$. The resulting expression is Rodrigues' rotation formula.
+
+To see how the formula acts on a vector $\mathbf{v}$, split it into its component along the axis, $\mathbf{v}_{\parallel}=(\mathbf{u}^{\top}\mathbf{v})\mathbf{u}$, and its perpendicular component, $\mathbf{v}_{\perp}=\mathbf{v}-\mathbf{v}_{\parallel}$. Because $\mathbf{U}\mathbf{u}=\mathbf{0}$, both $\mathbf{U}$ and $\mathbf{U}^2$ send $\mathbf{v}_{\parallel}$ to zero. The identity term in Rodrigues' formula therefore leaves $\mathbf{v}_{\parallel}$ unchanged. For the perpendicular component, $\mathbf{u}^{\top}\mathbf{v}_{\perp}=0$, so $\mathbf{U}^2\mathbf{v}_{\perp}=-\mathbf{v}_{\perp}$. It follows that
+\begin{equation*}
+  \begin{aligned}
+    e^{\theta\mathbf{U}}\mathbf{v}_{\perp}
+      &=\mathbf{v}_{\perp}+\sin\theta\,(\mathbf{u}\times\mathbf{v}_{\perp})
+        -(1-\cos\theta)\,\mathbf{v}_{\perp}\\
+      &=\cos\theta\,\mathbf{v}_{\perp}
+        +\sin\theta\,(\mathbf{u}\times\mathbf{v}_{\perp}).
+  \end{aligned}
+\end{equation*}
+For a nonzero $\mathbf{v}_{\perp}$, the vectors $\mathbf{v}_{\perp}$ and $\mathbf{u}\times\mathbf{v}_{\perp}$ are perpendicular and have the same length. The cosine and sine coefficients rotate this component by $\theta$ in their plane, with the positive direction given by the right-hand rule. For $\mathbf{u}=(0,0,1)^{\top}$ and $\mathbf{v}=(1,0,0)^{\top}$, a rotation by $\theta=\pi/2$ therefore sends $\mathbf{v}$ to $\mathbf{u}\times\mathbf{v}=(0,1,0)^{\top}$. As $\theta=t\|\boldsymbol{\omega}_i\|_2$ grows linearly with $t$, the Gaussian rotates at constant angular speed about the fixed axis $\mathbf{u}$.
+
+\noindent\textit{Quaternion form.} A rotation by $\theta$ about the unit axis $\mathbf{u}$ corresponds to the unit quaternion $\bigl(\cos(\theta/2),\,\sin(\theta/2)\,\mathbf{u}\bigr)$. The implementation stores orientations as unit quaternions, evaluates this quaternion for $e^{t\boldsymbol{\Omega}_i}$, and multiplies it with the canonical quaternion, which gives the same rotation as $e^{t\boldsymbol{\Omega}_i}\mathbf{R}_i^0$. The vector part is computed as $\bigl(\sin(\theta/2)/\theta\bigr)\,t\boldsymbol{\omega}_i$, which avoids dividing by $\|\boldsymbol{\omega}_i\|_2$. Near $\theta=0$, the factor is replaced by its Taylor series,
+\begin{equation*}
+  \frac{\sin(\theta/2)}{\theta}=\frac{1}{\theta}\Bigl(\frac{\theta}{2}-\frac{\theta^3}{48}+\cdots\Bigr)=\frac{1}{2}-\frac{\theta^2}{48}+\cdots,
+\end{equation*}
+which keeps the gradient finite at $\boldsymbol{\omega}_i=\mathbf{0}$.
+
+\section{Scale}
+\label{app:ode-scale}
+
+The scale $\mathbf{s}_i(t)$ holds the widths of Gaussian $i$ along its local axes, two for an interface disk and three for a reflection ellipsoid. Each width $s_k$ changes at a rate proportional to its current value,
+\begin{equation*}
+  \frac{ds_k(t)}{dt}=\kappa_k s_k(t),
+  \qquad
+  s_k(0)=s_k^0,
+\end{equation*}
+where $\kappa_k$ is the $k$-th entry of $\boldsymbol{\kappa}_i$. A positive $\kappa_k$ makes the width grow and a negative $\kappa_k$ makes it shrink, by the same fraction per unit time. Collecting all axes, this is the ODE of Equation~\eqref{eq:ode-scale}, $d\mathbf{s}_i/dt=\boldsymbol{\kappa}_i\odot\mathbf{s}_i$, where $\odot$ denotes element-wise multiplication.
+
+\noindent\textit{Solution.} The element-wise product can be written with the diagonal matrix $\operatorname{diag}(\boldsymbol{\kappa}_i)$, which has the entries of $\boldsymbol{\kappa}_i$ on its diagonal:
+\begin{equation*}
+  \frac{d\mathbf{s}_i(t)}{dt}=\operatorname{diag}(\boldsymbol{\kappa}_i)\,\mathbf{s}_i(t),
+  \qquad
+  \mathbf{s}_i(0)=\mathbf{s}_i^0 .
+\end{equation*}
+This is Equation~\eqref{eq:app-linear-ode} with $\mathbf{K}=\operatorname{diag}(\boldsymbol{\kappa}_i)$ and $\mathbf{Y}=\mathbf{s}_i$, so by Equation~\eqref{eq:app-linear-solution},
+\begin{equation*}
+  \mathbf{s}_i(t)=e^{t\operatorname{diag}(\boldsymbol{\kappa}_i)}\mathbf{s}_i^0 .
+\end{equation*}
+Powers of a diagonal matrix are diagonal, with each entry raised to the same power, $\operatorname{diag}(\boldsymbol{\kappa}_i)^n=\operatorname{diag}(\kappa_1^n,\kappa_2^n,\ldots)$. The Taylor series in Equation~\eqref{eq:app-exp-taylor} therefore acts on each diagonal entry separately,
+\begin{equation*}
+  e^{t\operatorname{diag}(\boldsymbol{\kappa}_i)}
+  =\operatorname{diag}\Bigl(1+t\kappa_1+\frac{t^2}{2!}\kappa_1^2+\cdots,\;1+t\kappa_2+\frac{t^2}{2!}\kappa_2^2+\cdots,\;\ldots\Bigr)
+  =\operatorname{diag}\bigl(e^{t\kappa_1},e^{t\kappa_2},\ldots\bigr),
+\end{equation*}
+and multiplying by $\mathbf{s}_i^0$ gives
+\begin{equation*}
+  \boxed{\mathbf{s}_i(t)=\mathbf{s}_i^0\odot e^{t\boldsymbol{\kappa}_i}},
+\end{equation*}
+which is Equation~\eqref{eq:ode-scale}, with the exponential acting element-wise.
+
+\noindent\textit{Logarithmic form and positivity.} Taking the logarithm of each entry gives
+\begin{equation*}
+  \log\mathbf{s}_i(t)=\log\mathbf{s}_i^0+t\boldsymbol{\kappa}_i ,
+\end{equation*}
+so $\boldsymbol{\kappa}_i$ is the rate of change of the logarithm of the scale, which is why it is called the log-scale rate. The implementation stores log scales and evaluates the scale in this form. Since every canonical width is positive and $e^{t\kappa_k}>0$, every width stays positive for all $t$, as a valid covariance requires.

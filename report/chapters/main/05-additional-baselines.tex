@@ -1,0 +1,146 @@
+% Additional baseline material. Existing Chapter 5 manuscript is preserved.
+\clearpage
+\subsubsection*{Additional Baseline Coverage}
+
+GLINT~\cite{na2026} provides a fourth baseline. Its available saved evaluations cover VSGD and 3D-FRONT-T. The VSGD output uses $1927\times1080$ images, while the 3D-FRONT-T output uses $480\times270$ images. These scores have not been recomputed with the common references and regional metric protocol used in Tables~\ref{tab:eval-full} and~\ref{tab:eval-masked}. They are reported separately without a cross-protocol ranking. GLINT's WayveScenes101 result is unavailable and remains missing.
+
+\begin{table}[!htbp]
+  \centering
+  \caption{GLINT native evaluation scores from its saved results. These values use its own evaluation protocol and are excluded from the common-protocol ranking. A dash indicates an unavailable result.}
+  \label{tab:glint-native-results}
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabularx}{\linewidth}{@{}Xcccc@{}}
+    \toprule
+    Scene & Native size & PSNR $\uparrow$ & SSIM $\uparrow$ & LPIPS $\downarrow$\\
+    \midrule
+    VSGD / 0758 & $1927\times1080$ & 24.91 & 0.8489 & 0.3825\\
+    WayveScene101 / scene\_001 & --- & --- & --- & ---\\
+    3D-FRONT-T / scene\_1 & $480\times270$ & 28.48 & 0.8946 & 0.1228\\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+The additional comparisons below use the middle test view in chronological order for each scene, independently of reconstruction scores. Saved references and per-view records verify the same camera and timestamp across methods. Each panel shows a full view followed by the same normalized glass-region crop. The Deformable 3DGS and SpectroMotion WayveScenes101 images are resized to $1636\times612$ with the same default PIL resampling used in the common evaluation. The remaining images retain their saved pixels. Figure crops are applied only by the layout. GLINT's lower native resolution is retained. Its WayveScenes101 panel is left empty.
+
+The comparison remains limited to one selected scene per dataset and one seed per configuration. Training budgets and native render resolutions differ across methods. The common evaluation controls reference images and test frames, but does not equalize these training conditions. Small score differences should be checked with repeated runs before drawing broader conclusions.
+
+\clearpage
+\begin{figure}[!htbp]
+  \centering
+\begin{minipage}[t]{0.32\linewidth}
+  \centering\footnotesize Reference\par\smallskip
+  \includegraphics[width=\linewidth]{graphics/results/vsgd-gt.png}\par\smallskip
+  \includegraphics[width=\linewidth,trim=154.240bp 172.800bp 337.400bp 54.000bp,clip]{graphics/results/vsgd-gt.png}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.32\linewidth}
+  \centering\footnotesize Deformable 3DGS\par\smallskip
+  \includegraphics[width=\linewidth]{graphics/results/vsgd-deformable.png}\par\smallskip
+  \includegraphics[width=\linewidth,trim=308.320bp 345.600bp 674.450bp 108.000bp,clip]{graphics/results/vsgd-deformable.png}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.32\linewidth}
+  \centering\footnotesize SpectroMotion\par\smallskip
+  \includegraphics[width=\linewidth]{graphics/results/vsgd-spectromotion.png}\par\smallskip
+  \includegraphics[width=\linewidth,trim=308.320bp 345.600bp 674.450bp 108.000bp,clip]{graphics/results/vsgd-spectromotion.png}
+\end{minipage}\par\medskip
+\begin{minipage}[t]{0.32\linewidth}
+  \centering\footnotesize RT-Splatting\par\smallskip
+  \includegraphics[width=\linewidth]{graphics/results/vsgd-rtsplatting.png}\par\smallskip
+  \includegraphics[width=\linewidth,trim=154.240bp 172.800bp 337.400bp 54.000bp,clip]{graphics/results/vsgd-rtsplatting.png}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.32\linewidth}
+  \centering\footnotesize GLINT\par\smallskip
+  \includegraphics[width=\linewidth]{graphics/results/vsgd-glint.png}\par\smallskip
+  \includegraphics[width=\linewidth,trim=308.320bp 345.600bp 674.450bp 108.000bp,clip]{graphics/results/vsgd-glint.png}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.32\linewidth}
+  \centering\footnotesize VIGOR-GS\par\smallskip
+  \includegraphics[width=\linewidth]{graphics/results/vsgd-vigor.png}\par\smallskip
+  \includegraphics[width=\linewidth,trim=154.240bp 172.800bp 337.400bp 54.000bp,clip]{graphics/results/vsgd-vigor.png}
+\end{minipage}
+  \caption[VSGD scene 0758 comparison.]{VSGD scene 0758, test frame \texttt{00000072}. Full views and matching glass-region details are shown for the reference and available methods. The reference contains a mannequin display behind glass and reflected street content.}
+  \label{fig:results-vsgd}
+\end{figure}
+
+VIGOR-GS recovers the broad VSGD scene structure, but fine texture and object boundaries are softened. This is consistent with its lower in-mask score relative to RT-Splatting and Deformable 3DGS. The composite image alone cannot establish correct separation of transmission and reflection.
+
+\clearpage
+
+\begin{figure}[!htbp]
+  \centering
+\begin{minipage}[t]{0.32\linewidth}
+  \centering\footnotesize Reference\par\smallskip
+  \includegraphics[width=\linewidth]{graphics/results/wayve-gt.png}\par\smallskip
+  \includegraphics[width=\linewidth,trim=948.880bp 110.160bp 32.720bp 134.640bp,clip]{graphics/results/wayve-gt.png}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.32\linewidth}
+  \centering\footnotesize Deformable 3DGS\par\smallskip
+  \includegraphics[width=\linewidth]{graphics/results/wayve-deformable.png}\par\smallskip
+  \includegraphics[width=\linewidth,trim=948.880bp 110.160bp 32.720bp 134.640bp,clip]{graphics/results/wayve-deformable.png}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.32\linewidth}
+  \centering\footnotesize SpectroMotion\par\smallskip
+  \includegraphics[width=\linewidth]{graphics/results/wayve-spectromotion.png}\par\smallskip
+  \includegraphics[width=\linewidth,trim=948.880bp 110.160bp 32.720bp 134.640bp,clip]{graphics/results/wayve-spectromotion.png}
+\end{minipage}\par\medskip
+\begin{minipage}[t]{0.32\linewidth}
+  \centering\footnotesize RT-Splatting\par\smallskip
+  \includegraphics[width=\linewidth]{graphics/results/wayve-rtsplatting.png}\par\smallskip
+  \includegraphics[width=\linewidth,trim=948.880bp 110.160bp 32.720bp 134.640bp,clip]{graphics/results/wayve-rtsplatting.png}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.32\linewidth}
+  \centering\footnotesize GLINT\par\smallskip
+  \fbox{\parbox[c][3.75cm][c]{0.9\linewidth}{\centering Not available}}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.32\linewidth}
+  \centering\footnotesize VIGOR-GS\par\smallskip
+  \includegraphics[width=\linewidth]{graphics/results/wayve-vigor.png}\par\smallskip
+  \includegraphics[width=\linewidth,trim=948.880bp 110.160bp 32.720bp 134.640bp,clip]{graphics/results/wayve-vigor.png}
+\end{minipage}
+  \caption[WayveScene101 scene 001 comparison.]{WayveScene101 scene 001, test frame \texttt{00000102}. Full views and matching glass-region details are shown for the reference and available methods. The selected view contains glass storefronts and moving pedestrians. GLINT results are unavailable.}
+  \label{fig:results-wayve}
+\end{figure}
+
+The WayveScene101 example reveals a temporal reconstruction failure. VIGOR-GS preserves much of the static building structure, but the pedestrians visible in the reference are poorly reproduced. Road and pavement details are also smoothed. Its average advantage over RT-Splatting therefore does not imply accurate reconstruction of every moving object.
+
+\clearpage
+
+\begin{figure}[!htbp]
+  \centering
+\begin{minipage}[t]{0.32\linewidth}
+  \centering\footnotesize Reference\par\smallskip
+  \includegraphics[width=\linewidth]{graphics/results/front-gt.png}\par\smallskip
+  \includegraphics[width=\linewidth,trim=259.200bp 162.000bp 278.400bp 75.600bp,clip]{graphics/results/front-gt.png}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.32\linewidth}
+  \centering\footnotesize Deformable 3DGS\par\smallskip
+  \includegraphics[width=\linewidth]{graphics/results/front-deformable.png}\par\smallskip
+  \includegraphics[width=\linewidth,trim=259.200bp 162.000bp 278.400bp 75.600bp,clip]{graphics/results/front-deformable.png}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.32\linewidth}
+  \centering\footnotesize SpectroMotion\par\smallskip
+  \includegraphics[width=\linewidth]{graphics/results/front-spectromotion.png}\par\smallskip
+  \includegraphics[width=\linewidth,trim=259.200bp 162.000bp 278.400bp 75.600bp,clip]{graphics/results/front-spectromotion.png}
+\end{minipage}\par\medskip
+\begin{minipage}[t]{0.32\linewidth}
+  \centering\footnotesize RT-Splatting\par\smallskip
+  \includegraphics[width=\linewidth]{graphics/results/front-rtsplatting.png}\par\smallskip
+  \includegraphics[width=\linewidth,trim=259.200bp 162.000bp 278.400bp 75.600bp,clip]{graphics/results/front-rtsplatting.png}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.32\linewidth}
+  \centering\footnotesize GLINT\par\smallskip
+  \includegraphics[width=\linewidth]{graphics/results/front-glint.png}\par\smallskip
+  \includegraphics[width=\linewidth,trim=129.600bp 81.000bp 139.200bp 37.800bp,clip]{graphics/results/front-glint.png}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.32\linewidth}
+  \centering\footnotesize VIGOR-GS\par\smallskip
+  \includegraphics[width=\linewidth]{graphics/results/front-vigor.png}\par\smallskip
+  \includegraphics[width=\linewidth,trim=259.200bp 162.000bp 278.400bp 75.600bp,clip]{graphics/results/front-vigor.png}
+\end{minipage}
+  \caption[3D-FRONT-T scene 1 comparison.]{3D-FRONT-T scene 1, test frame \texttt{00000087}. Full views and matching glass-region details are shown for the reference and available methods. GLINT uses a native $480\times270$ image, while the other methods use $960\times540$ images.}
+  \label{fig:results-3dfront}
+\end{figure}
+
+The synthetic example exposes errors around the glass object and nearby high-frequency structures. The full-image and detail panels support inspection of these boundaries, while the numerical results summarize the complete test sequence. GLINT's lower native resolution limits direct inspection of small details. None of these composite comparisons provides ground-truth validation of the individual transmitted and reflected fields.
+
+\clearpage

@@ -1,0 +1,58 @@
+\chapter{Conclusion and Future Work}
+\label{chap:conclusion}
+
+\begin{chapterabstract}
+This chapter concludes the report by summarizing the proposed ExODE-GS framework and revisiting its main contributions in relation to the project objectives. It discusses the key experimental findings and reflects on the effectiveness of the proposed approach for motion interpolation in dynamic scenes containing glass. The chapter also acknowledges the limitations of both the methodology and the experimental evaluation. Finally, it outlines potential directions for future work to address these limitations and further improve the reconstruction quality, motion modeling and temporal consistency of the framework.
+\end{chapterabstract}
+
+\section{Conclusion}
+
+This project introduced ExODE-GS, an explicit ordinary differential equation-guided Gaussian Splatting framework for reconstructing dynamic scenes viewed through planar glass. ExODE-GS describes the motion of each Gaussian with closed-form ODE solutions for position, rotation, and scale. It applies this motion independently to the interface and reflection fields, so transmitted and reflected objects can follow different trajectories.
+
+The proposed framework represents transmitted and reflected content through two separate Gaussian fields. In Phase I, the interface field learns from reflection-removed images using 2D Gaussian disks with separate occupancy and opacity parameters. In Phase II, the reflection field uses 3D Gaussian ellipsoids to represent reflected content and is rendered from a virtual camera mirrored across the estimated glass plane. The two components are combined through Fresnel--Schlick blending, with reflection strength determined by the viewing angle, learned reflectance, and predicted glass map. A causal autoregressive refiner further incorporates information from previously refined frames through optical flow alignment and residual prediction.
+
+The framework was evaluated on held-out frames from VSGD, WayveScenes101, and 3D-FRONT-T, over the full image and inside the glass. Deformable 3DGS achieves the best scores on WayveScenes101 and 3D-FRONT-T, and RT-Splatting achieves most of the best scores on VSGD. ExODE-GS achieves higher PSNR than RT-Splatting on WayveScenes101 and higher PSNR and SSIM than SpectroMotion on VSGD, but it does not yet match the strongest baselines overall.
+
+The ablation study shows that explicit motion improves the reconstruction. Motion in the interface field mainly helps the transmitted scene around the glass, motion in the reflection field mainly helps the glass region, and disabling both costs more than disabling either one. Among the motion terms, the drift is the most important, while the linear term, angular velocity, and scale rate help on VSGD but not consistently on WayveScenes101 and 3D-FRONT-T. The causal autoregressive refiner gives only small corrections.
+
+The component analysis shows that the reflection layer improves the reconstruction inside the glass on all three datasets. Part of this gain, however, compensates for changes introduced by the DAI targets, and on WayveScenes101 and 3D-FRONT-T the less accurate glass map spreads reflection outside the glass.
+
+Several limitations remain. The interface field inherits any reflection or brightness change left in the DAI targets, the separation depends on the accuracy of the glass map, and the evaluation measures image quality rather than the accuracy of the motion recovered in each field.
+
+Overall, ExODE-GS combines explicit ODE-guided motion, separate Gaussian fields for transmission and reflection, physically motivated blending, and causal autoregressive refinement in one framework for dynamic scenes with glass. Future work should focus on reducing the dependence on reflection-removed targets, improving the glass map, and evaluating the motion recovered in each layer.
+
+\section{Limitations}
+
+\begin{itemize}
+  \item \textbf{Dependence on DAI targets.} Phase I learns the transmitted view from images processed by DAI. If those images retain a reflection or alter the brightness of the glass or its surroundings, the direct render can reproduce those changes. Phase II keeps the interface field fixed and fits the difference between the direct render and the observed image. The reflection field can therefore learn to compensate for changes in brightness while a remaining reflection stays in the direct layer.
+
+  \item \textbf{Single glass plane.} The virtual camera is mirrored across one estimated plane, which suits a flat pane. In an enclosure with differently oriented faces, each face requires a different mirrored viewpoint. Applying the same viewpoint to the whole enclosure can shift a reflected object away from where it appears in the reference. The rendering model also omits refraction and repeated reflections between surfaces, which limits its applicability to scenes where those effects are visible.
+
+\item \textbf{Limited expressiveness of explicit ODE-guided motion.} ExODE-GS models the temporal evolution of each Gaussian using ODE motion parameters. Although this formulation provides an explicit and continuous representation of motion, it may struggle to capture complex trajectories involving abrupt changes in direction, varying angular velocities, or irregular deformations. Consequently, objects exhibiting highly nonlinear or sudden motion may be reconstructed with inaccurate geometry or temporal misalignment. Moreover, accurate reconstruction of the composite image does not necessarily guarantee that the underlying motion of transmitted and reflected objects is correctly recovered.
+
+\item \textbf{Error propagation in causal autoregressive refinement.} The autoregressive refiner relies on previously refined frames to improve the current reconstruction. Since these historical frames are model predictions rather than ground-truth observations, existing reconstruction errors may propagate to subsequent frames. Inaccurate optical flow estimation, particularly in regions containing overlapping transmitted and reflected content, can further introduce misaligned historical information. Additionally, the limited temporal history restricts the refiner's ability to recover information from distant frames. These limitations may reduce its effectiveness in scenes involving rapid motion, occlusions, or significant changes in reflected appearance.
+\end{itemize}
+
+\section{Future Work}
+
+The remaining errors in the reconstructed layers motivate changes to training, glass modeling, and blending, along with evaluation that can measure each layer's accuracy separately.
+
+\begin{enumerate}
+  \item \textbf{Prior reconstruction for the transmitted field.}\par
+  Phase I could start from a prior reconstruction instead of relying only on the DAI targets. Three additions would provide this prior. First, a pre-training stage fits the interface field to the original images with the glass mask $M_t$ excluded from the photometric loss, so it learns the geometry and appearance of the scene around the glass without seeing any reflection. Second, $\mathcal{G}_{\mathrm{I}}$ is initialized from this model, and a regularization term keeps its rendered depth and color close to the prior outside the glass. Third, inside the glass, the DAI image becomes a down-weighted soft target, and $\mathcal{G}_{\mathrm{I}}$ and $\mathcal{G}_{\mathrm{R}}$ are fitted jointly to the original images. The separation is then driven by multi-view consistency, since transmitted content follows the real camera and reflected content follows the mirrored one, rather than by a fixed target. The resulting decomposition could be compared with that of the current pipeline to assess whether fewer reflected details or brightness changes carry into the direct image.
+
+  \item \textbf{Reflection field refinement.}\par
+  The reflection field could be refined by constraining the aspect ratios of its Gaussian ellipsoids and pruning primitives that contribute negligibly across views. Constraining highly elongated primitives could reduce thin streaks in the reflection render. Examining the reflected layer alongside the composite would help determine whether these changes improve the underlying reconstruction or primarily affect which artifacts remain visible after blending.
+
+  \item \textbf{Joint optimization with causal autoregressive refinement.}\par
+  Instead of training the autoregressive refiner after freezing the interface and reflection fields, a possible extension is to jointly optimize both Gaussian fields, their motion parameters, the blending mechanism, and the autoregressive refiner. This would allow the refinement loss to provide feedback directly to the underlying Gaussian representations, enabling the reconstruction and refinement stages to adapt to each other. Additional constraints could preserve reflection--transmission separation and prevent the refiner from compensating excessively for inaccurate geometry or motion. Such a joint optimization strategy could improve reconstruction quality and temporal consistency while reducing the accumulation of errors across consecutive frames.
+
+ \item \textbf{Adaptive ODE-guided motion modeling.}\par
+  The current ExODE-GS formulation uses time-invariant motion parameters, which may limit its ability to represent complex and irregular motion. A possible extension is to introduce a piecewise ODE formulation, in which each Gaussian is assigned different motion parameters across temporal intervals. This would allow the model to accommodate changes in motion direction, angular velocity, and deformation rate while preserving the closed-form solution within each interval. Temporal continuity constraints could be introduced at interval boundaries to prevent abrupt transitions between consecutive motion segments. An adaptive interval selection mechanism could further allocate more motion parameters to regions exhibiting complex dynamics while maintaining a compact representation for static or slowly moving objects.
+\end{enumerate}
+
+\section{Summary}
+\label{sec:conclusion-summary}
+This chapter has summarized the overall outcomes of the project and reflected on the effectiveness of the proposed ExODE-GS framework for motion interpolation in dynamic scenes containing planar glass. The framework addresses the problem through separate reconstruction of the transmitted and reflected components, closed-form ODE-based motion modeling, Fresnel-based composition and causal autoregressive refinement. The experimental findings demonstrate the benefits of explicit motion modeling and reflection reconstruction, although the overall performance remains below that of the strongest baselines.
+
+The chapter has also identified several limitations of the proposed methodology, including its dependence on DAI-generated supervision, the assumption of a single planar glass surface, the limited expressiveness of time-invariant motion modeling and potential error propagation during autoregressive refinement. To address these limitations, future work focuses on incorporating prior reconstruction into the transmitted field, improving the reconstruction quality of the reflection field and jointly optimizing the framework with the autoregressive refiner. Further investigation into adaptive piecewise ODE motion modeling is also proposed to better capture complex dynamic motion and improve the overall reconstruction quality and temporal consistency of the framework.

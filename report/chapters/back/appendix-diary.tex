@@ -1,0 +1,50 @@
+\chapter{Implementation Diary}
+\label{app:diary}
+
+The group met with the supervisors every two weeks from 05/09/2026 to 30/11/2026. \Cref{tab:implementation-diary} records the progress reported at each meeting and the decisions and tasks agreed for the following two weeks.
+
+{\small
+\renewcommand{\arraystretch}{1.25}
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.12\linewidth}>{\raggedright\arraybackslash}p{0.43\linewidth}>{\raggedright\arraybackslash}p{0.39\linewidth}@{}}
+  \caption{Implementation diary of the biweekly meetings.}
+  \label{tab:implementation-diary}\\
+  \toprule
+  Date & Progress and results & Decisions and next tasks\\
+  \midrule
+  \endfirsthead
+  \multicolumn{3}{@{}l}{\textit{\Cref{tab:implementation-diary} (continued)}}\\
+  \toprule
+  Date & Progress and results & Decisions and next tasks\\
+  \midrule
+  \endhead
+  \bottomrule
+  \endfoot
+  05/09/2026 &
+    Kick-off meeting. The supervisors introduced the topic of motion interpolation in dynamic scenes viewed through glass. The group presented an initial reading list on 3D Gaussian Splatting and reflection reconstruction. &
+    Review 3DGS, 2DGS, RT-Splatting, and dynamic Gaussian Splatting methods. Search for datasets that contain glass, reflections, and moving objects.\\
+  \addlinespace
+  19/09/2026 &
+    Presented the literature review and the research gap: dynamic Gaussian Splatting methods do not separate reflection and transmission, and transparent scene methods are mostly static. Proposed VSGD, WayveScenes101, and 3D-FRONT-T as benchmarks. &
+    Adopt the three benchmarks and the 80/20 interleaved frame split. Prepare COLMAP reconstructions and glass masks. Select Deformable 3DGS, SpectroMotion, RT-Splatting, and GLINT as baselines.\\
+  \addlinespace
+  03/10/2026 &
+    Finished the camera estimation and sparse reconstruction for all scenes. Generated reflection-removed targets with DAI and aligned the masks with the undistorted images. Started the baseline runs. &
+    Design a two-phase method with a 2DGS interface field and a 3DGS reflection field. Compare rendering the reflection field from a virtual camera and from the real camera.\\
+  \addlinespace
+  17/10/2026 &
+    Implemented Phase I with the occupancy--opacity factorization and the glass map. Fitted the glass plane with RANSAC. The virtual camera aligned the reflection better than the real camera. Compared Fresnel coefficient settings for the blending weight. &
+    Keep the virtual camera and the Fresnel--Schlick blending with a learned $F_0$. Add explicit ODE motion to both Gaussian fields.\\
+  \addlinespace
+  31/10/2026 &
+    Integrated the closed-form ODE motion for the center, rotation, and scale of each Gaussian. Early runs showed unstable trajectories when motion was learned from the start of training. &
+    Add the motion and scale regularizers and delay motion until a coarse scene has formed. Collect the baseline results on all scenes.\\
+  \addlinespace
+  14/11/2026 &
+    Implemented the causal autoregressive refiner with RAFT-small alignment and a residual U-Net. Completed the comparison with the baselines over the full image and inside the glass. &
+    Run ablation A on the motion of each field and the refiner, and ablation B on the individual motion terms. Prepare the report outline and assign the chapters.\\
+  \addlinespace
+  28/11/2026 &
+    Presented the ablation results and the component analysis of the direct image, reflection image, reflection weight, and glass map. Reviewed the first draft of the report. &
+    Revise the report following the supervisors' comments, complete the discussion and the limitations, and finalize the figures and tables by 30/11/2026.\\
+\end{longtable}
+}
